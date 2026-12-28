@@ -6,6 +6,7 @@ import {
   LogOut,
   Menu,
   Moon,
+  Settings,
   Sun,
   SunMedium,
   Users,
@@ -23,6 +24,7 @@ const NAV = [
   { to: "/app/clients", label: "Clients", icon: Users },
   { to: "/app/projects", label: "Projects", icon: FolderKanban },
   { to: "/app/invoices", label: "Invoices", icon: FileText },
+  { to: "/app/settings", label: "Settings", icon: Settings },
 ] as const;
 
 const linkBase = "flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-muted-foreground hover:bg-accent hover:text-accent-foreground";
@@ -35,7 +37,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const items = NAV;
-  const primary = items;
+  const primary = items.slice(0, 4);
 
   const signOut = async () => {
     await getSupabase()?.auth.signOut();

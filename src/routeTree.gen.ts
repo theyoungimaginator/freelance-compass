@@ -16,6 +16,7 @@ import { Route as PrivacyRouteImport } from './routes/privacy'
 import { Route as TermsRouteImport } from './routes/terms'
 import { Route as AppIndexRouteImport } from './routes/app.index'
 import { Route as AppProjectsRouteImport } from './routes/app.projects'
+import { Route as AppSettingsRouteImport } from './routes/app.settings'
 import { Route as AppTodayRouteImport } from './routes/app.today'
 import { Route as ITokenRouteImport } from './routes/i.$token'
 import { Route as AppClientsIndexRouteImport } from './routes/app.clients.index'
@@ -58,6 +59,11 @@ const AppProjectsRoute = AppProjectsRouteImport.update({
   path: '/projects',
   getParentRoute: () => AppRoute,
 } as any)
+const AppSettingsRoute = AppSettingsRouteImport.update({
+  id: '/settings',
+  path: '/settings',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppTodayRoute = AppTodayRouteImport.update({
   id: '/today',
   path: '/today',
@@ -96,6 +102,7 @@ export interface FileRoutesByFullPath {
   '/privacy': typeof PrivacyRoute
   '/terms': typeof TermsRoute
   '/app/projects': typeof AppProjectsRoute
+  '/app/settings': typeof AppSettingsRoute
   '/app/today': typeof AppTodayRoute
   '/i/$token': typeof ITokenRoute
   '/app/': typeof AppIndexRoute
@@ -110,6 +117,7 @@ export interface FileRoutesByTo {
   '/privacy': typeof PrivacyRoute
   '/terms': typeof TermsRoute
   '/app/projects': typeof AppProjectsRoute
+  '/app/settings': typeof AppSettingsRoute
   '/app/today': typeof AppTodayRoute
   '/i/$token': typeof ITokenRoute
   '/app': typeof AppIndexRoute
@@ -126,6 +134,7 @@ export interface FileRoutesById {
   '/privacy': typeof PrivacyRoute
   '/terms': typeof TermsRoute
   '/app/projects': typeof AppProjectsRoute
+  '/app/settings': typeof AppSettingsRoute
   '/app/today': typeof AppTodayRoute
   '/i/$token': typeof ITokenRoute
   '/app/': typeof AppIndexRoute
@@ -143,6 +152,7 @@ export interface FileRouteTypes {
     | '/privacy'
     | '/terms'
     | '/app/projects'
+    | '/app/settings'
     | '/app/today'
     | '/i/$token'
     | '/app/'
@@ -157,6 +167,7 @@ export interface FileRouteTypes {
     | '/privacy'
     | '/terms'
     | '/app/projects'
+    | '/app/settings'
     | '/app/today'
     | '/i/$token'
     | '/app'
@@ -172,6 +183,7 @@ export interface FileRouteTypes {
     | '/privacy'
     | '/terms'
     | '/app/projects'
+    | '/app/settings'
     | '/app/today'
     | '/i/$token'
     | '/app/'
@@ -241,6 +253,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppProjectsRouteImport
       parentRoute: typeof AppRoute
     }
+    '/app/settings': {
+      id: '/app/settings'
+      path: '/settings'
+      fullPath: '/app/settings'
+      preLoaderRoute: typeof AppSettingsRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/app/today': {
       id: '/app/today'
       path: '/today'
@@ -288,6 +307,7 @@ declare module '@tanstack/react-router' {
 
 interface AppRouteChildren {
   AppProjectsRoute: typeof AppProjectsRoute
+  AppSettingsRoute: typeof AppSettingsRoute
   AppTodayRoute: typeof AppTodayRoute
   AppIndexRoute: typeof AppIndexRoute
   AppClientsClientIdRoute: typeof AppClientsClientIdRoute
@@ -298,6 +318,7 @@ interface AppRouteChildren {
 
 const AppRouteChildren: AppRouteChildren = {
   AppProjectsRoute: AppProjectsRoute,
+  AppSettingsRoute: AppSettingsRoute,
   AppTodayRoute: AppTodayRoute,
   AppIndexRoute: AppIndexRoute,
   AppClientsClientIdRoute: AppClientsClientIdRoute,
