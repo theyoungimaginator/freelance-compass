@@ -1,0 +1,240 @@
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { ArrowLeft } from "lucide-react";
+import { toast } from "sonner";
+import { Bar, EmptyState, InvoiceStatus, Page, Panel, Stat, TierBadge, Trend, WorkspaceGate } from "@/components/bits";
+import { Button } from "@/components/ui/button";
+import { useInsights } from "@/hooks/use-insights";
+import { clientAction } from "@/lib/advice";
+import { day, dayYear, hours, money } from "@/lib/format";
+import { FACTORS } from "@/lib/score";
+import { useDb } from "@/lib/store";
+import type { WorkspaceData } from "@/lib/types";
+
+export const Route = createFileRoute("/app/clients/$clientId")({
+  head: () => ({ meta: [{ title: "Client · ClientRank" }] }),
+  component: () => <WorkspaceGate>{(data) => <ClientPage data={data} />}</WorkspaceGate>,
+});
+
+const HEADACHES: [label: string, severity: number][] = [
+  ["Late reply", 1],
+  ["Chased payment", 2],
+  ["Scope creep", 2],
+  ["Urgent 'quick' request", 2],
+  ["Ghosted", 2],
+  ["Rude tone", 3],
+];
+
+function ClientPage({ data }: { data: WorkspaceData }) {
+  const { clientId } = Route.useParams();
+  const db = useDb();
+  const { ranked, invoices, projects, weights } = useInsights(data);
+  const view = ranked.find((v) => v.client.id === clientId);
+
+  if (!view) {
+    return (
+      <Page title="Client not found">
+        <Panel>
+          <EmptyState
+            title="This client does not exist"
+            body="It may have been deleted, or the link is wrong."
+            action={
+              <Button asChild size="sm" variant="outline">
+                <Link to="/app/clients">Back to clients</Link>
+              </Button>
+            }
+          />
+        </Panel>
+      </Page>
+    );
+  }
+
+  const { client } = view;
+  const cProjects = projects.filter((p) => p.project.client_id === client.id);
+  const projectIds = new Set(cProjects.map((p) => p.project.id));
+  const cInvoices = invoices.filter((v) => v.invoice.client_id === client.id).sort((a, z) => z.invoice.issue_date.localeCompare(a.invoice.issue_date));
+  const totalWeight = FACTORS.reduce((a, f) => a + (view.factors[f.key] === null ? 0 : weights[f.key]), 0);
+
+  const timeline = [
+    ...data.interactions
+      .filter((i) => i.client_id === client.id)
+      .map((i) => ({
+        at: i.occurred_at,
+        tag: i.kind === "headache" ? "Headache" : i.kind[0]?.toUpperCase() + i.kind.slice(1),
+        bad: i.kind === "headache",
+        text: i.note ? `${i.label}: ${i.note}` : i.label,
+      })),
+    ...cInvoices
+      .filter((v) => v.invoice.status !== "draft")
+      .map((v) => ({ at: v.invoice.issue_date, tag: "Invoice", bad: false, text: `${v.invoice.number} sent, ${money(v.total)}` })),
+    ...data.payments
+      .filter((p) => cInvoices.some((v) => v.invoice.id === p.invoice_id))
+      .map((p) => ({ at: p.paid_at, tag: "Payment", bad: false, text: `${money(p.amount)} received` })),
+    ...data.change_requests
+      .filter((c) => projectIds.has(c.project_id))
+      .map((c) => ({ at: c.requested_at, tag: "Change", bad: c.status === "absorbed", text: `${c.title} (${c.status})` })),
+    ...data.waiting_periods
+      .filter((w) => projectIds.has(w.project_id))
+      .map((w) => ({ at: w.started_at, tag: "Waiting", bad: false, text: `Waiting on client${w.reason ? `: ${w.reason}` : ""}` })),
+  ]
+    .sort((a, z) => z.at.slice(0, 10).localeCompare(a.at.slice(0, 10)))
+    .slice(0, 30);
+
+  return (
+    <Page
+      title={client.name}
+      description={[client.contact_name, client.email].filter(Boolean).join(" · ") || undefined}
+      actions={
+        <Button asChild variant="ghost" size="sm">
+          <Link to="/app/clients">
+            <ArrowLeft /> Clients
+          </Link>
+        </Button>
+      }
+    >
+      <div className="space-y-4">
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div className="rounded-lg border bg-card px-3 py-2.5">
+            <div className="text-xs text-muted-foreground">Score · rank {view.rank} of {ranked.length}</div>
+            <div className="mt-0.5 flex flex-wrap items-center gap-2">
+              <span className="num text-2xl font-medium">{view.score === null ? "—" : Math.round(view.score)}</span>
+              <TierBadge tier={view.tier} />
+            </div>
+            <div className="mt-0.5">
+              <Trend value={view.trend} />
+            </div>
+          </div>
+          <Stat
+            label="Real hourly rate"
+            value={view.realRate === null ? "—" : `${money(view.realRate)}/h`}
+            note={`Target ${money(data.workspace.target_hourly_rate)}/h`}
+            {...(view.realRate !== null && view.realRate < data.workspace.target_hourly_rate ? { tone: "bad" as const } : {})}
+          />
+          <Stat label="Billed" value={money(view.revenue)} note={`${hours(view.hours)} tracked`} />
+          <Stat label="Owed" value={money(view.owed)} note={view.overdue > 0 ? `${money(view.overdue)} overdue` : "Nothing overdue"} {...(view.overdue > 0 ? { tone: "bad" as const } : {})} />
+        </div>
+
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+          <Panel title="Score breakdown" aside={`${view.used} of 6 factors have data`}>
+            <ul className="divide-y">
+              {FACTORS.map((f) => {
+                const value = view.factors[f.key];
+                const weight = weights[f.key];
+                return (
+                  <li key={f.key} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-3 py-2">
+                    <div className="min-w-0">
+                      <div className="font-medium">{f.label}</div>
+                      <div className="truncate text-xs text-muted-foreground">{f.hint}</div>
+                    </div>
+                    {value === null ? (
+                      <span className="text-xs text-muted-foreground">No data, left out</span>
+                    ) : (
+                      <div className="text-right">
+                        <span className="num text-base font-medium">{Math.round(value)}</span>
+                        <span className="num ml-2 text-xs text-muted-foreground">
+                          × {weight} = {totalWeight > 0 ? ((value * weight) / totalWeight).toFixed(1) : "0"} pts
+                        </span>
+                      </div>
+                    )}
+                    {value === null ? null : (
+                      <div className="col-span-2">
+                        <Bar value={value} {...(value < 50 ? { tone: "bad" as const } : value < 65 ? { tone: "warn" as const } : {})} />
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+            <p className="border-t px-3 py-2 text-xs text-muted-foreground">
+              Suggested action: <span className="text-foreground">{clientAction(view)}</span>
+            </p>
+          </Panel>
+
+          <div className="space-y-4">
+            <Panel title="Log a headache" aside="Lowers the score for 90 days">
+              <div className="flex flex-wrap gap-2 p-3">
+                {HEADACHES.map(([label, severity]) => (
+                  <Button
+                    key={label}
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      db.insert("interactions", {
+                        client_id: client.id,
+                        kind: "headache",
+                        label,
+                        severity,
+                        occurred_at: new Date().toISOString(),
+                        note: null,
+                      });
+                      toast.success(`Logged: ${label}`, { description: "The score has been updated." });
+                    }}
+                  >
+                    {label}
+                  </Button>
+                ))}
+              </div>
+            </Panel>
+            <Panel title="Projects">
+              {cProjects.length === 0 ? (
+                <EmptyState title="No projects yet" />
+              ) : (
+                <ul className="divide-y">
+                  {cProjects.map((p) => (
+                    <li key={p.project.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-3 px-3 py-2">
+                      <Link to="/app/projects" search={{ project: p.project.id }} className="truncate font-medium hover:underline">
+                        {p.project.name}
+                      </Link>
+                      <span className="text-xs text-muted-foreground">
+                        {p.project.status === "waiting" ? "Waiting on client" : p.project.status === "done" ? "Done" : `Due ${day(p.deadline)}`} · {hours(p.hoursTracked)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Panel>
+          </div>
+        </div>
+
+        <div className="grid gap-4 lg:grid-cols-2">
+          <Panel title="Invoices">
+            {cInvoices.length === 0 ? (
+              <EmptyState title="No invoices yet" />
+            ) : (
+              <ul className="divide-y">
+                {cInvoices.map((v) => (
+                  <li key={v.invoice.id} className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-3 px-3 py-2">
+                    <Link to="/app/invoices/$invoiceId" params={{ invoiceId: v.invoice.id }} className="truncate hover:underline">
+                      <span className="font-medium">{v.invoice.number}</span>
+                      <span className="ml-2 text-xs text-muted-foreground">due {day(v.invoice.due_date)}</span>
+                    </Link>
+                    <InvoiceStatus view={v} />
+                    <span className="num w-20 text-right">{money(v.total)}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Panel>
+          <Panel title="Timeline">
+            {timeline.length === 0 ? (
+              <EmptyState title="Nothing logged yet" body="Invoices, payments and headaches will show up here." />
+            ) : (
+              <ol className="divide-y">
+                {timeline.map((e, i) => (
+                  <li key={i} className="grid grid-cols-[5.5rem_minmax(0,1fr)] gap-3 px-3 py-1.5">
+                    <span className="num text-xs text-muted-foreground" title={dayYear(e.at.slice(0, 10))}>
+                      {day(e.at.slice(0, 10))}
+                    </span>
+                    <span className="min-w-0">
+                      <span className={e.bad ? "mr-2 text-xs font-medium text-destructive" : "mr-2 text-xs font-medium text-muted-foreground"}>{e.tag}</span>
+                      {e.text}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            )}
+          </Panel>
+        </div>
+      </div>
+    </Page>
+  );
+}
