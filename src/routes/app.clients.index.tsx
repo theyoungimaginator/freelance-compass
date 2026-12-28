@@ -31,9 +31,12 @@ function Clients({ data }: { data: WorkspaceData }) {
       w_profit: w.profit,
       w_payment: w.payment,
       w_scope: w.scope,
-      w_calm: w.calm,
-      w_volume: w.volume,
+      w_calm: w.headache,
+      w_volume: 0,
       w_loyalty: w.loyalty,
+      w_headache: w.headache,
+      w_speed: w.speed,
+      w_referrals: w.referrals,
     });
 
   return (
@@ -71,8 +74,8 @@ function Clients({ data }: { data: WorkspaceData }) {
                         <Link to="/app/clients/$clientId" params={{ clientId: v.client.id }} className="font-medium hover:underline">
                           {v.client.name}
                         </Link>
-                        {v.used < 6 && v.score !== null ? (
-                          <span className="ml-2 text-xs text-muted-foreground">{v.used} of 6 factors</span>
+                        {v.used < 7 && v.score !== null ? (
+                          <span className="ml-2 text-xs text-muted-foreground">{v.used} of 7 factors</span>
                         ) : null}
                       </td>
                       <td className="num px-3 py-2 text-right text-base font-medium">{v.score === null ? "—" : Math.round(v.score)}</td>

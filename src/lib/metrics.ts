@@ -1,5 +1,5 @@
 import { addDays, differenceInCalendarDays, differenceInCalendarMonths, parseISO, startOfWeek } from "date-fns";
-import { clamp, computeScore, DEFAULT_WEIGHTS, tierFor, type Factors, type Tier, type Weights } from "./score";
+import { clamp, computeScore, DEFAULT_WEIGHTS, headacheMultiplier, tierFor, type Factors, type Tier, type Weights } from "./score";
 import { isoDate } from "./format";
 import type { Client, Invoice, Lead, Project, ScoreSettings, WaitingPeriod, WorkspaceData } from "./types";
 
@@ -20,18 +20,47 @@ export function weightsFrom(settings: ScoreSettings | undefined): Weights {
   return {
     profit: settings.w_profit,
     payment: settings.w_payment,
+    headache: settings.w_headache ?? settings.w_calm ?? DEFAULT_WEIGHTS.headache,
+    speed: settings.w_speed ?? DEFAULT_WEIGHTS.speed,
     scope: settings.w_scope,
-    calm: settings.w_calm,
-    volume: settings.w_volume,
     loyalty: settings.w_loyalty,
+    referrals: settings.w_referrals ?? DEFAULT_WEIGHTS.referrals,
   };
 }
 
-/** "Waiting on client" pauses the deadline: every waiting day moves it one day later. */
+function isWorkday(d: Date): boolean {
+  const dow = d.getDay();
+  return dow !== 0 && dow !== 6;
+}
+
+/** Adds `days` Monday–Friday working days to `date`. */
+export function addWorkdays(date: Date, days: number): Date {
+  let result = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  let remaining = Math.max(0, Math.round(days));
+  while (remaining > 0) {
+    result = addDays(result, 1);
+    if (isWorkday(result)) remaining -= 1;
+  }
+  return result;
+}
+
+/**
+ * "Waiting on client" pauses the deadline: counts Monday–Friday working days lost
+ * across all waiting periods, with overlapping waits counted once.
+ * Uses half-open [start, end) calendar days so Mon 4th -> Wed 6th is 2 working days.
+ */
 export function waitingDays(periods: Pick<WaitingPeriod, "started_at" | "ended_at">[], now: Date): number {
-  return sum(
-    periods.map((p) => Math.max(0, differenceInCalendarDays(p.ended_at ? parseISO(p.ended_at) : now, parseISO(p.started_at)))),
-  );
+  const seen = new Set<string>();
+  for (const p of periods) {
+    const startRaw = parseISO(p.started_at);
+    const endRaw = p.ended_at ? parseISO(p.ended_at) : now;
+    const start = new Date(startRaw.getFullYear(), startRaw.getMonth(), startRaw.getDate());
+    const end = new Date(endRaw.getFullYear(), endRaw.getMonth(), endRaw.getDate());
+    for (let d = start; d < end; d = addDays(d, 1)) {
+      if (isWorkday(d)) seen.add(isoDate(d));
+    }
+  }
+  return seen.size;
 }
 export function effectiveDeadline(
   deadline: string | null,
@@ -39,7 +68,7 @@ export function effectiveDeadline(
   now: Date,
 ): string | null {
   if (!deadline) return null;
-  return isoDate(addDays(parseISO(deadline), waitingDays(periods, now)));
+  return isoDate(addWorkdays(parseISO(deadline), waitingDays(periods, now)));
 }
 
 export interface InvoiceView {
@@ -76,6 +105,9 @@ export interface ClientBase {
 export interface ClientView extends ClientBase {
   score: number | null;
   used: number;
+  confidence: number;
+  allWeightsZero: boolean;
+  multiplier: number | null;
   tier: Tier;
   rank: number;
   /** Score now minus the score about four weeks ago; null without history. */
@@ -116,6 +148,7 @@ export function computeInsights(data: WorkspaceData, now: Date): Insights {
   const timeByProject = groupBy(data.time_entries, (t) => t.project_id);
   const waitsByProject = groupBy(data.waiting_periods, (w) => w.project_id);
   const crByProject = groupBy(data.change_requests, (c) => c.project_id);
+  const deliverablesByProject = groupBy(data.deliverables, (d) => d.project_id);
   const interactionsByClient = groupBy(data.interactions, (i) => i.client_id);
 
   const invoices: InvoiceView[] = data.invoices.map((invoice) => {
@@ -179,34 +212,57 @@ export function computeInsights(data: WorkspaceData, now: Date): Insights {
     const revenue = sum(cInvoices.filter(billed).map((v) => v.total));
     const realRate = hours >= 1 && revenue > 0 ? revenue / hours : null;
 
-    // Payment speed: 0 days late = 100, 30 days late or more = 0.
+    // Payment speed: 100 - 5 * avg days late (open overdue invoices count days so far).
     const lateness: number[] = [];
     for (const v of cInvoices) {
       if (v.invoice.status === "paid" && v.invoice.paid_at) {
         lateness.push(Math.max(0, differenceInCalendarDays(parseISO(v.invoice.paid_at), parseISO(v.invoice.due_date))));
       } else if (v.overdueDays > 0) lateness.push(v.overdueDays);
     }
-    const over = sum(cProjects.map((p) => Math.max(0, p.used_revisions - p.included_revisions)));
-    const absorbed = sum(
-      cProjects.map((p) => (crByProject.get(p.id) ?? []).filter((c) => c.status === "absorbed").length),
-    );
+
+    // Headache: 100 - 25 * weighted average log (0–4); recent 90 days count double.
     const cInteractions = interactionsByClient.get(client.id) ?? [];
     const since = addDays(today, -90);
-    const pain = sum(
-      cInteractions
-        .filter((i) => i.kind === "headache" && parseISO(i.occurred_at) >= since)
-        .map((i) => i.severity ?? 1),
+    const headacheLogs = cInteractions.filter((i) => i.kind === "headache");
+    let headacheWeight = 0;
+    let headacheSum = 0;
+    for (const h of headacheLogs) {
+      const w = parseISO(h.occurred_at) >= since ? 2 : 1;
+      headacheWeight += w;
+      headacheSum += w * clamp(h.severity ?? 1, 0, 4);
+    }
+
+    // Completion speed: 100 * planned days / actual days (excludes waiting days).
+    const speedRatios: number[] = [];
+    for (const p of cProjects) {
+      if (!p.start_date || !p.deadline || !p.completed_at) continue;
+      const start = parseISO(p.start_date);
+      const planned = Math.max(1, differenceInCalendarDays(parseISO(p.deadline), start));
+      const waited = waitingDays(waitsByProject.get(p.id) ?? [], now);
+      const actual = Math.max(1, differenceInCalendarDays(parseISO(p.completed_at), start) - waited);
+      speedRatios.push(clamp((100 * planned) / actual));
+    }
+
+    // Scope discipline: 100 * (1 - unpaid extra requests / deliverables).
+    const unpaidExtras = sum(
+      cProjects.map((p) => (crByProject.get(p.id) ?? []).filter((c) => c.status === "absorbed").length),
     );
-    const rev12 = revenue12.get(client.id) ?? 0;
-    const months = client.first_worked_on ? differenceInCalendarMonths(today, parseISO(client.first_worked_on)) : 0;
+    const deliverablesCount = sum(cProjects.map((p) => (deliverablesByProject.get(p.id) ?? []).length));
+
+    // Loyalty: 20 * completed projects.
+    const completedProjects = cProjects.filter((p) => p.status === "done").length;
+
+    // Referrals: 34 * referrals (manual).
+    const referralsCount = client.referrals ?? null;
 
     const factors: Factors = {
-      profit: realRate === null || target <= 0 ? null : clamp((realRate / target) * 80),
-      payment: lateness.length === 0 ? null : clamp(100 - (sum(lateness) / lateness.length) * (100 / 30)),
-      scope: cProjects.length === 0 ? null : clamp(100 - 20 * over - 10 * absorbed),
-      calm: cInteractions.length === 0 ? null : clamp(100 - 12 * pain),
-      volume: rev12 <= 0 || topRevenue <= 0 ? null : clamp((rev12 / topRevenue) * 100),
-      loyalty: cProjects.length === 0 ? null : clamp(cProjects.length * 20 + months * 4),
+      profit: realRate === null || target <= 0 ? null : clamp(50 * (realRate / target)),
+      payment: lateness.length === 0 ? null : clamp(100 - 5 * (sum(lateness) / lateness.length)),
+      headache: headacheWeight === 0 ? null : clamp(100 - 25 * (headacheSum / headacheWeight)),
+      speed: speedRatios.length === 0 ? null : clamp(sum(speedRatios) / speedRatios.length),
+      scope: deliverablesCount === 0 ? null : clamp(100 * (1 - unpaidExtras / deliverablesCount)),
+      loyalty: cProjects.length === 0 ? null : clamp(20 * completedProjects),
+      referrals: referralsCount === null ? null : clamp(34 * referralsCount),
     };
     return {
       client,
@@ -270,7 +326,7 @@ export function rankClients(base: ClientBase[], weights: Weights, data: Workspac
     else snaps.set(s.client_id, [s]);
   }
   const views = base.map((b) => {
-    const { score, used } = computeScore(b.factors, weights);
+    const { score, used, confidence, allWeightsZero } = computeScore(b.factors, weights);
     const history = (snaps.get(b.client.id) ?? []).slice().sort((a, z) => a.taken_on.localeCompare(z.taken_on));
     let reference: number | null = null;
     let best = Infinity;
@@ -285,7 +341,10 @@ export function rankClients(base: ClientBase[], weights: Weights, data: Workspac
       ...b,
       score,
       used,
-      tier: tierFor(score),
+      confidence,
+      allWeightsZero,
+      multiplier: headacheMultiplier(score),
+      tier: tierFor(score, confidence),
       rank: 0,
       trend: score !== null && reference !== null ? score - reference : null,
       history: score !== null ? [...history.map((s) => s.score), score] : [],

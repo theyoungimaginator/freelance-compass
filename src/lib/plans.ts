@@ -1,6 +1,6 @@
-// Subscription plans, in USD. Billing itself is a placeholder in this build.
+// Subscription plans, in USD (docs/SPEC.md section 8). Billing itself is a placeholder in this build.
 export const PLANS = [
-  { key: "free", name: "Free", price: 0, blurb: "Try it on real work.", features: ["Up to 3 clients", "Client ranking and Today", "5 invoices a month"] },
-  { key: "solo", name: "Solo", price: 12, blurb: "For one freelancer.", features: ["Unlimited clients and invoices", "Forecast and Salary", "Weekly review"] },
-  { key: "agency", name: "Agency", price: 29, blurb: "For teams of up to 5.", features: ["Everything in Solo", "5 team members", "Shared time tracking"] },
+  { key: "free", name: "Free", price: 0, blurb: "Try it on real work.", features: ["3 clients", "1 seat", "Score presets and sliders"] },
+  { key: "solo", name: "Pro", price: 12, blurb: "For one freelancer ($108/yr).", features: ["Unlimited clients", "1 seat", "Custom formula, score history"] },
+  { key: "agency", name: "Agency", price: 39, blurb: "For teams (5 seats, then $8 each).", features: ["Unlimited clients", "5 team seats", "Team reports"] },
 ] as const;

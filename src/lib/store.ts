@@ -90,7 +90,7 @@ export function useDb() {
         patch(qc, (d) => ({ ...d, [table]: d[table].map((r) => (r.id === id ? { ...r, ...changes } : r)) }));
         void live()
           ?.from(table)
-          .update(changes)
+          .update(changes as Record<string, unknown>)
           .eq("id", id)
           .then(({ error }) => error && failed(qc, error.message));
       },

@@ -114,7 +114,7 @@ function ClientPage({ data }: { data: WorkspaceData }) {
         </div>
 
         <div className="grid gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-          <Panel title="Score breakdown" aside={`${view.used} of 6 factors have data`}>
+          <Panel title="Score breakdown" aside={`${view.used} of 7 factors · ${Math.round(view.confidence * 100)}% confidence`}>
             <ul className="divide-y">
               {FACTORS.map((f) => {
                 const value = view.factors[f.key];
@@ -146,6 +146,9 @@ function ClientPage({ data }: { data: WorkspaceData }) {
             </ul>
             <p className="border-t px-3 py-2 text-xs text-muted-foreground">
               Suggested action: <span className="text-foreground">{clientAction(view)}</span>
+              {view.multiplier !== null && view.multiplier > 1 ? (
+                <span> · Suggested Headache Tax multiplier: <span className="num font-medium text-foreground">{view.multiplier.toFixed(2)}×</span></span>
+              ) : null}
             </p>
           </Panel>
 

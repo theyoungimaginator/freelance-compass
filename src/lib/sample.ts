@@ -41,7 +41,7 @@ export function buildSample(now: Date): WorkspaceData {
     invoice_items: [],
     payments: [],
     score_settings: [
-      { id: "ss-1", workspace_id: WS, w_profit: 8, w_payment: 7, w_scope: 5, w_calm: 6, w_volume: 3, w_loyalty: 2 },
+      { id: "ss-1", workspace_id: WS, w_profit: 8, w_payment: 6, w_scope: 5, w_calm: 10, w_volume: 0, w_loyalty: 2, w_headache: 10, w_speed: 3, w_referrals: 1 },
     ],
     score_snapshots: [],
     deliverables: [],

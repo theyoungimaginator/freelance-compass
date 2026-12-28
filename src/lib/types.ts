@@ -25,6 +25,7 @@ export interface Client extends Base {
   status: "active" | "paused" | "archived";
   notes: string | null;
   first_worked_on: string | null;
+  referrals?: number | null;
 }
 export interface Project extends Base {
   client_id: string;
@@ -37,6 +38,7 @@ export interface Project extends Base {
   used_revisions: number;
   start_date: string | null;
   deadline: string | null;
+  completed_at?: string | null;
 }
 export interface Task extends Base {
   project_id: string;
@@ -103,6 +105,9 @@ export interface ScoreSettings extends Base {
   w_calm: number;
   w_volume: number;
   w_loyalty: number;
+  w_headache?: number;
+  w_speed?: number;
+  w_referrals?: number;
 }
 export interface ScoreSnapshot extends Base {
   client_id: string;

@@ -147,10 +147,10 @@ export function NothingYet({ data, what }: { data: WorkspaceData; what: string }
 }
 
 const TIER_STYLE: Record<Tier["key"], string> = {
-  A: "border-primary/40 bg-primary/10 text-primary",
-  B: "border-border bg-secondary text-foreground",
-  C: "border-warn/40 bg-warn/10 text-warn",
-  D: "border-destructive/40 bg-destructive/10 text-destructive",
+  keep: "border-primary/40 bg-primary/10 text-primary",
+  improve: "border-border bg-secondary text-foreground",
+  raise: "border-warn/40 bg-warn/10 text-warn",
+  let_go: "border-destructive/40 bg-destructive/10 text-destructive",
   none: "border-dashed border-border text-muted-foreground",
 };
 /** Tier is always shown as text; colour only reinforces it. */

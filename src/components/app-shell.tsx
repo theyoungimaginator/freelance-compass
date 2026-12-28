@@ -1,19 +1,14 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import {
-  CalendarRange,
-  ClipboardCheck,
   FileText,
   FolderKanban,
   LogOut,
   Menu,
   Moon,
-  Settings,
   Sun,
   SunMedium,
   Users,
-  Wallet,
-  Wrench,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Logo } from "@/components/logo";
@@ -21,7 +16,6 @@ import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { useSession } from "@/hooks/use-session";
 import { useTheme } from "@/hooks/use-theme";
-import { useToolsFlag } from "@/lib/flags";
 import { getSupabase } from "@/lib/supabase";
 
 const NAV = [
@@ -29,25 +23,19 @@ const NAV = [
   { to: "/app/clients", label: "Clients", icon: Users },
   { to: "/app/projects", label: "Projects", icon: FolderKanban },
   { to: "/app/invoices", label: "Invoices", icon: FileText },
-  { to: "/app/forecast", label: "Forecast", icon: CalendarRange },
-  { to: "/app/salary", label: "Salary", icon: Wallet },
-  { to: "/app/review", label: "Weekly review", icon: ClipboardCheck },
-  { to: "/app/tools", label: "Tools", icon: Wrench },
-  { to: "/app/settings", label: "Settings", icon: Settings },
 ] as const;
 
 const linkBase = "flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-muted-foreground hover:bg-accent hover:text-accent-foreground";
 const linkActive = "bg-accent text-accent-foreground font-medium";
 
 export function AppShell({ children }: { children: ReactNode }) {
-  const tools = useToolsFlag();
   const session = useSession();
   const [theme, setTheme] = useTheme();
   const [open, setOpen] = useState(false);
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const items = NAV.filter((n) => n.to !== "/app/tools" || tools);
-  const primary = items.slice(0, 4);
+  const items = NAV;
+  const primary = items;
 
   const signOut = async () => {
     await getSupabase()?.auth.signOut();
@@ -120,9 +108,9 @@ export function AppShell({ children }: { children: ReactNode }) {
             <span className="text-muted-foreground">
               You are exploring <strong className="font-medium text-foreground">sample data</strong>. Changes reset when you reload.
             </span>
-            <Link to="/auth" className="font-medium text-primary underline-offset-4 hover:underline">
-              Sign in to use your own workspace
-            </Link>
+            <span className="font-medium text-muted-foreground">
+              Sign-in arriving in Step 2
+            </span>
           </div>
         ) : null}
 

@@ -22,10 +22,11 @@ export function weakestFactor(v: ClientView): { key: FactorKey; label: string; v
 const CLIENT_ACTIONS: Record<FactorKey, string> = {
   profit: "Re-price: quote the next job at your target rate",
   payment: "Ask for 50% upfront on the next invoice",
+  headache: "Set reply and revision rules in writing, or raise the rate",
+  speed: "Break the next project into smaller milestones with check-ins",
   scope: "Quote the next change request instead of absorbing it",
-  calm: "Set reply and revision rules in writing, or raise the rate",
-  volume: "Pitch a follow-up project",
   loyalty: "Check in and ask what is coming up",
+  referrals: "Ask if they know one person who could use similar work",
 };
 export function clientAction(v: ClientView): string {
   const worst = weakestFactor(v);
