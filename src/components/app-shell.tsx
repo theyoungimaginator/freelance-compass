@@ -108,9 +108,9 @@ export function AppShell({ children }: { children: ReactNode }) {
             <span className="text-muted-foreground">
               You are exploring <strong className="font-medium text-foreground">sample data</strong>. Changes reset when you reload.
             </span>
-            <span className="font-medium text-muted-foreground">
-              Sign-in arriving in Step 2
-            </span>
+            <Link to="/auth" className="font-medium text-primary underline-offset-4 hover:underline">
+              Sign in to use your own workspace
+            </Link>
           </div>
         ) : null}
 

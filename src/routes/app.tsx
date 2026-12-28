@@ -1,9 +1,11 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { createFileRoute, Outlet } from "@tanstack/react-router";
+import { createFileRoute, Outlet, useNavigate } from "@tanstack/react-router";
 import { differenceInCalendarDays, parseISO } from "date-fns";
 import { useEffect, useRef } from "react";
 import { AppShell } from "@/components/app-shell";
+import { LoadingState } from "@/components/bits";
 import { useInsights } from "@/hooks/use-insights";
+import { useSession } from "@/hooks/use-session";
 import { isoDate } from "@/lib/format";
 import { useDb, useWorkspace } from "@/lib/store";
 import { getSupabase } from "@/lib/supabase";
@@ -17,22 +19,43 @@ export const Route = createFileRoute("/app")({
 });
 
 function AppLayout() {
+  const session = useSession();
+  const navigate = useNavigate();
   const qc = useQueryClient();
-  const query = useWorkspace();
   const lastUser = useRef<string | null | undefined>(undefined);
+
+  // Redirect signed-out visitors to /auth.
+  useEffect(() => {
+    if (session === null) {
+      void navigate({ to: "/auth", replace: true });
+    }
+  }, [session, navigate]);
 
   // Reload the workspace when the signed-in user changes.
   useEffect(() => {
     const supabase = getSupabase();
     if (!supabase) return;
-    const { data } = supabase.auth.onAuthStateChange((_event, session) => {
-      const id = session?.user.id ?? null;
+    const { data } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      const id = nextSession?.user.id ?? null;
       if (lastUser.current !== undefined && lastUser.current !== id) void qc.invalidateQueries({ queryKey: ["workspace"] });
       lastUser.current = id;
     });
     return () => data.subscription.unsubscribe();
   }, [qc]);
 
+  if (session === undefined || session === null) {
+    return (
+      <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
+        <LoadingState />
+      </div>
+    );
+  }
+
+  return <AuthedAppShell />;
+}
+
+function AuthedAppShell() {
+  const query = useWorkspace();
   return (
     <AppShell>
       {query.data?.mode === "live" ? <SnapshotWriter data={query.data} /> : null}
