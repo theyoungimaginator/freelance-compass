@@ -1,6 +1,8 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  CalendarRange,
+  ClipboardCheck,
   FileText,
   FolderKanban,
   LogOut,
@@ -10,6 +12,8 @@ import {
   Sun,
   SunMedium,
   Users,
+  Wallet,
+  Wrench,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Logo } from "@/components/logo";
@@ -17,6 +21,7 @@ import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { useSession } from "@/hooks/use-session";
 import { useTheme } from "@/hooks/use-theme";
+import { useToolsFlag } from "@/lib/flags";
 import { getSupabase } from "@/lib/supabase";
 
 const NAV = [
@@ -24,6 +29,10 @@ const NAV = [
   { to: "/app/clients", label: "Clients", icon: Users },
   { to: "/app/projects", label: "Projects", icon: FolderKanban },
   { to: "/app/invoices", label: "Invoices", icon: FileText },
+  { to: "/app/forecast", label: "Forecast", icon: CalendarRange },
+  { to: "/app/salary", label: "Salary", icon: Wallet },
+  { to: "/app/review", label: "Weekly review", icon: ClipboardCheck },
+  { to: "/app/tools", label: "Tools", icon: Wrench },
   { to: "/app/settings", label: "Settings", icon: Settings },
 ] as const;
 
@@ -31,12 +40,13 @@ const linkBase = "flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-muted-
 const linkActive = "bg-accent text-accent-foreground font-medium";
 
 export function AppShell({ children }: { children: ReactNode }) {
+  const tools = useToolsFlag();
   const session = useSession();
   const [theme, setTheme] = useTheme();
   const [open, setOpen] = useState(false);
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const items = NAV;
+  const items = NAV.filter((n) => n.to !== "/app/tools" || tools);
   const primary = items.slice(0, 4);
 
   const signOut = async () => {

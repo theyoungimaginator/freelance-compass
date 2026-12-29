@@ -1,9 +1,12 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, Minus, Plus } from "lucide-react";
 import { toast } from "sonner";
+import { AdvisorCallout } from "@/components/advisor-callout";
 import { Bar, EmptyState, InvoiceStatus, Page, Panel, Stat, TierBadge, Trend, WorkspaceGate } from "@/components/bits";
+import { CommitInput, toNumber } from "@/components/commit-input";
 import { Button } from "@/components/ui/button";
 import { useInsights } from "@/hooks/use-insights";
+import { averageDaysLateForInvoices } from "@/lib/advisors";
 import { clientAction } from "@/lib/advice";
 import { day, dayYear, hours, money } from "@/lib/format";
 import { FACTORS } from "@/lib/score";
@@ -51,8 +54,19 @@ function ClientPage({ data }: { data: WorkspaceData }) {
   const { client } = view;
   const cProjects = projects.filter((p) => p.project.client_id === client.id);
   const projectIds = new Set(cProjects.map((p) => p.project.id));
-  const cInvoices = invoices.filter((v) => v.invoice.client_id === client.id).sort((a, z) => z.invoice.issue_date.localeCompare(a.invoice.issue_date));
+  const cInvoices = invoices
+    .filter((v) => v.invoice.client_id === client.id)
+    .sort((a, z) => z.invoice.issue_date.localeCompare(a.invoice.issue_date));
   const totalWeight = FACTORS.reduce((a, f) => a + (view.factors[f.key] === null ? 0 : weights[f.key]), 0);
+  const avgLate = averageDaysLateForInvoices(cInvoices.map((v) => v.invoice));
+  const currentReferrals = client.referrals ?? 0;
+
+  const setReferrals = (next: number) => {
+    const clean = Math.max(0, Math.min(99, Math.round(next)));
+    // Note: in live Supabase, requires optional clients.referrals column migration.
+    db.update("clients", client.id, { referrals: clean });
+    toast.success(`Referrals updated to ${clean}`, { description: "Score recalculated immediately." });
+  };
 
   const timeline = [
     ...data.interactions
@@ -146,13 +160,65 @@ function ClientPage({ data }: { data: WorkspaceData }) {
             </ul>
             <p className="border-t px-3 py-2 text-xs text-muted-foreground">
               Suggested action: <span className="text-foreground">{clientAction(view)}</span>
-              {view.multiplier !== null && view.multiplier > 1 ? (
-                <span> · Suggested Headache Tax multiplier: <span className="num font-medium text-foreground">{view.multiplier.toFixed(2)}×</span></span>
-              ) : null}
             </p>
+            <AdvisorCallout
+              score={view.score}
+              tier={view.tier}
+              avgDaysLate={avgLate}
+              onAcceptDeposit={(pct, reason) => {
+                db.insert("interactions", {
+                  client_id: client.id,
+                  kind: "note",
+                  label: `Deposit term accepted: ${pct}%`,
+                  severity: null,
+                  occurred_at: new Date().toISOString(),
+                  note: reason,
+                });
+                toast.success(`Saved ${pct}% deposit note to timeline`);
+              }}
+            />
           </Panel>
 
           <div className="space-y-4">
+            <Panel title="Manual referrals" aside="34 pts each, max 100">
+              <div className="flex flex-wrap items-center justify-between gap-3 p-3">
+                <p className="text-xs text-muted-foreground">
+                  Count qualified clients sent by {client.name}.
+                </p>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon-sm"
+                    aria-label="Decrease referrals"
+                    disabled={currentReferrals <= 0}
+                    onClick={() => setReferrals(currentReferrals - 1)}
+                  >
+                    <Minus className="size-3.5" />
+                  </Button>
+                  <CommitInput
+                    aria-label="Referrals count"
+                    type="number"
+                    min={0}
+                    max={99}
+                    step={1}
+                    value={client.referrals ?? 0}
+                    onCommit={(val) => setReferrals(toNumber(val, currentReferrals, 99))}
+                    className="num h-8 w-16 text-center"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon-sm"
+                    aria-label="Increase referrals"
+                    onClick={() => setReferrals(currentReferrals + 1)}
+                  >
+                    <Plus className="size-3.5" />
+                  </Button>
+                </div>
+              </div>
+            </Panel>
+
             <Panel title="Log a headache" aside="Lowers the score for 90 days">
               <div className="flex flex-wrap gap-2 p-3">
                 {HEADACHES.map(([label, severity]) => (

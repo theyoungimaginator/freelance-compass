@@ -53,8 +53,8 @@ export function buildSample(now: Date): WorkspaceData {
     ],
     contract_reviews: [],
     payment_fees: [
-      { id: "fee-1", workspace_id: WS, provider: "Card processor", amount: 87.3, incurred_on: d(-12) },
-      { id: "fee-2", workspace_id: WS, provider: "Bank wire", amount: 25, incurred_on: d(-33) },
+      { id: "fee-1", workspace_id: WS, payment_id: null, provider: "Card processor", amount: 87.3, incurred_on: d(-12) },
+      { id: "fee-2", workspace_id: WS, payment_id: null, provider: "Bank wire", amount: 25, incurred_on: d(-33) },
     ],
     goals: [{ id: "goal-1", workspace_id: WS, kind: "annual_income", target_amount: 96000, period_start: d(-200), period_end: d(165) }],
     leave_periods: [{ id: "leave-1", workspace_id: WS, label: "Spring break", starts_on: d(70), ends_on: d(77) }],
@@ -63,7 +63,7 @@ export function buildSample(now: Date): WorkspaceData {
   };
   data.members.push(data.member);
 
-  const client = (id: string, name: string, contact: string, monthsAgo: number, notes: string): Client => {
+  const client = (id: string, name: string, contact: string, monthsAgo: number, notes: string, referrals: number | null = null): Client => {
     const c: Client = {
       id,
       workspace_id: WS,
@@ -73,6 +73,7 @@ export function buildSample(now: Date): WorkspaceData {
       status: "active",
       notes,
       first_worked_on: d(-monthsAgo * 30),
+      referrals,
     };
     data.clients.push(c);
     return c;
@@ -144,8 +145,8 @@ export function buildSample(now: Date): WorkspaceData {
     data.interactions.push({ id: id("int"), workspace_id: WS, client_id: clientId, kind, label, severity, occurred_at: ts(offset), note });
 
   // 1. Harbor & Vine: profitable, pays on time.
-  client("c-harborvine", "Harbor & Vine", "Elena Marsh", 14, "Wine retailer. Clear briefs, one decision maker.");
-  project({ id: "p-catalogue", client_id: "c-harborvine", name: "Spring catalogue site", status: "done", billing_type: "fixed", budget: 9000, hourly_rate: null, included_revisions: 3, used_revisions: 2, deadline: d(-20), startedDaysAgo: 95 });
+  client("c-harborvine", "Harbor & Vine", "Elena Marsh", 14, "Wine retailer. Clear briefs, one decision maker.", 2);
+  project({ id: "p-catalogue", client_id: "c-harborvine", name: "Spring catalogue site", status: "done", billing_type: "fixed", budget: 9000, hourly_rate: null, included_revisions: 3, used_revisions: 2, deadline: d(-20), completed_at: d(-22), startedDaysAgo: 95 });
   project({ id: "p-loyalty", client_id: "c-harborvine", name: "Loyalty email series", status: "active", billing_type: "hourly", budget: null, hourly_rate: 110, included_revisions: 2, used_revisions: 0, deadline: d(18), startedDaysAgo: 16 });
   tasks("p-loyalty", [["Audit current emails", 4, true, -9], ["Welcome sequence copy", 6, true, -2], ["Template design", 8, false, 6], ["Build and test in ESP", 6, false, 15]]);
   time("p-catalogue", 62, 92, 22);
@@ -194,7 +195,19 @@ export function buildSample(now: Date): WorkspaceData {
   client("c-brightside", "Brightside Events", "Marco Ruiz", 4, "Festival organiser. Everything is urgent, replies are slow.");
   project({ id: "p-festival", client_id: "c-brightside", name: "Festival microsite", status: "active", billing_type: "fixed", budget: 5200, hourly_rate: null, included_revisions: 2, used_revisions: 5, deadline: d(9), startedDaysAgo: 75 });
   tasks("p-festival", [["Landing and line-up pages", 30, true, -40], ["Ticketing integration", 24, true, -15], ["Schedule builder", 20, true, -6], ["Sponsor page changes", 5, false, 3], ["Launch checklist", 7, false, 8]]);
-  time("p-festival", 96, 72, 1);
+  time("p-festival", 90, 72, 1);
+  data.time_entries.push({
+    id: id("te"),
+    workspace_id: WS,
+    project_id: "p-festival",
+    task_id: null,
+    user_id: null,
+    started_at: ts(-12, 16),
+    ended_at: ts(-12, 18),
+    minutes: 360,
+    note: "Unbilled revision calls and follow-ups",
+    billable: false,
+  });
   invoice(1033, "c-brightside", "p-festival", "paid", -60, -46, d(-25), [["Festival microsite, 50% deposit", 1, 2600]]);
   invoice(1041, "c-brightside", "p-festival", "sent", -31, -17, null, [["Festival microsite, milestone 2", 1, 2600]]);
   log("c-brightside", "headache", "Chased payment", -30, 2);
@@ -205,7 +218,7 @@ export function buildSample(now: Date): WorkspaceData {
   data.change_requests.push({ id: "cr-4", workspace_id: WS, project_id: "p-festival", title: "Extra sponsor tier layout", status: "absorbed", amount: null, requested_at: d(-19) });
 
   // 5. Tallow & Thread: calm, but priced too low.
-  client("c-tallow", "Tallow & Thread", "Ines Abara", 11, "Small candle brand. Lovely to work with, old pricing.");
+  client("c-tallow", "Tallow & Thread", "Ines Abara", 11, "Small candle brand. Lovely to work with, old pricing.", 1);
   project({ id: "p-photos", client_id: "c-tallow", name: "Product photo edits", status: "active", billing_type: "hourly", budget: null, hourly_rate: 60, included_revisions: 1, used_revisions: 1, deadline: d(30), startedDaysAgo: 150 });
   tasks("p-photos", [["Autumn range, 40 shots", 12, true, -20], ["Gift sets, 24 shots", 6, false, 12], ["Marketplace crops", 4, false, 28]]);
   time("p-photos", 40, 145, 6);
@@ -215,7 +228,7 @@ export function buildSample(now: Date): WorkspaceData {
 
   // 6. Orbit Freight: good rate, pays very late.
   client("c-orbit", "Orbit Freight", "Sam Whitlock", 9, "Logistics firm. Strong budget, accounts department is a black hole.");
-  project({ id: "p-driver", client_id: "c-orbit", name: "Driver app onboarding", status: "done", billing_type: "fixed", budget: 11000, hourly_rate: null, included_revisions: 3, used_revisions: 3, deadline: d(-38), startedDaysAgo: 130 });
+  project({ id: "p-driver", client_id: "c-orbit", name: "Driver app onboarding", status: "done", billing_type: "fixed", budget: 11000, hourly_rate: null, included_revisions: 3, used_revisions: 3, deadline: d(-38), completed_at: d(-40), startedDaysAgo: 130 });
   time("p-driver", 98, 128, 40);
   invoice(1027, "c-orbit", "p-driver", "paid", -100, -86, d(-60), [["Driver app onboarding, 50% deposit", 1, 5500]]);
   invoice(1036, "c-orbit", "p-driver", "sent", -48, -34, null, [["Driver app onboarding, final 50%", 1, 5500]]);

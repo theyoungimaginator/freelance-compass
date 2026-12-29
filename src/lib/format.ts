@@ -1,10 +1,9 @@
 import { format, parseISO } from "date-fns";
+import { formatMinor, toMinor } from "./money";
 
-const usd0 = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
-const usd2 = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
-
-export const money = (n: number) => usd0.format(Math.round(n));
-export const money2 = (n: number) => usd2.format(n);
+export const money = (n: number, currency = "USD") =>
+  formatMinor(toMinor(n, currency), currency, { maximumFractionDigits: 0 });
+export const money2 = (n: number, currency = "USD") => formatMinor(toMinor(n, currency), currency);
 export const hours = (n: number) => `${Math.round(n * 10) / 10}h`;
 export const day = (iso: string | null) => (iso ? format(parseISO(iso), "MMM d") : "—");
 export const dayYear = (iso: string | null) => (iso ? format(parseISO(iso), "MMM d, yyyy") : "—");

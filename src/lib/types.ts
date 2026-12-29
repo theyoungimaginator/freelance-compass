@@ -39,6 +39,7 @@ export interface Project extends Base {
   start_date: string | null;
   deadline: string | null;
   completed_at?: string | null;
+  depends_on_project_id?: string | null;
 }
 export interface Task extends Base {
   project_id: string;
@@ -47,6 +48,7 @@ export interface Task extends Base {
   estimate_hours: number;
   due_date: string | null;
   position: number;
+  depends_on_task_id?: string | null;
 }
 export interface TimeEntry extends Base {
   project_id: string;
@@ -157,7 +159,38 @@ export interface ReviewItem extends Base {
   title: string;
   done: boolean;
 }
-/** Tables that only back placeholder tools for now. */
+export interface ContractReview extends Base {
+  client_id: string | null;
+  title: string;
+  status: string;
+  summary: string | null;
+  created_at?: string;
+}
+export interface PaymentFee extends Base {
+  payment_id?: string | null;
+  provider: string;
+  amount: number;
+  incurred_on: string;
+}
+export interface Goal extends Base {
+  kind: string;
+  target_amount: number;
+  period_start: string;
+  period_end: string;
+}
+export interface LeavePeriod extends Base {
+  label: string | null;
+  starts_on: string;
+  ends_on: string;
+}
+export interface CaseStudy extends Base {
+  client_id: string | null;
+  project_id: string | null;
+  title: string;
+  status: string;
+  body: string | null;
+  created_at?: string;
+}
 export type LooseRow = Base & Record<string, unknown>;
 
 export interface WorkspaceData {

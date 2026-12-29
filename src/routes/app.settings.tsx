@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
 import { Download, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -17,6 +17,8 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import { setToolsFlag, useToolsFlag } from "@/lib/flags";
 import { PLANS } from "@/lib/plans";
 import { useDb } from "@/lib/store";
 import { getSupabase } from "@/lib/supabase";
@@ -61,6 +63,7 @@ function toCsv(rows: Record<string, unknown>[]): string {
 function SettingsView({ data }: { data: WorkspaceData }) {
   const db = useDb();
   const [linkError, setLinkError] = useState<string | null>(null);
+  const toolsEnabled = useToolsFlag();
   const currentPlan = PLANS.find((p) => p.key === data.workspace.plan) ?? PLANS[0];
 
   const exportJson = () => {
@@ -216,6 +219,34 @@ function SettingsView({ data }: { data: WorkspaceData }) {
           <Button variant="outline" size="sm" onClick={exportInvoicesCsv}>
             <Download /> Export invoices CSV
           </Button>
+        </div>
+      </Panel>
+
+      <Panel title="Tools preview" aside={toolsEnabled ? "Enabled in this browser" : "Hidden"}>
+        <div className="flex flex-wrap items-center justify-between gap-3 p-3">
+          <div className="space-y-0.5">
+            <Label htmlFor="settings-tools-flag" className="font-medium">
+              Enable /app/tools preview
+            </Label>
+            <p className="text-xs text-muted-foreground">
+              Shows the 7 extra tools (Contract Reader, Fee Leaks, Income Goal, Price Rise, Vacation Mode, Burnout Meter, Case Studies) in this browser.
+            </p>
+          </div>
+          <div className="flex items-center gap-3">
+            {toolsEnabled ? (
+              <Link to="/app/tools" className="text-xs font-medium text-primary underline-offset-4 hover:underline">
+                Open Tools
+              </Link>
+            ) : null}
+            <Switch
+              id="settings-tools-flag"
+              checked={toolsEnabled}
+              onCheckedChange={(checked) => {
+                setToolsFlag(checked);
+                toast.success(checked ? "Tools preview enabled" : "Tools preview hidden");
+              }}
+            />
+          </div>
         </div>
       </Panel>
 

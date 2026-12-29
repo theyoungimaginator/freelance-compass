@@ -1,16 +1,41 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { ArrowLeft, Copy, ExternalLink, Plus, Trash2 } from "lucide-react";
+import { ArrowLeft, Copy, Download, ExternalLink, Lock, Mail, Plus, RotateCcw, Trash2 } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { EmptyState, InvoiceStatus, Page, Panel, Soon, WorkspaceGate } from "@/components/bits";
+import { EmptyState, InvoiceStatus, Page, Panel, WorkspaceGate } from "@/components/bits";
 import { CommitInput, toNumber } from "@/components/commit-input";
 import { MicButton } from "@/components/mic-button";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
 import { useInsights } from "@/hooks/use-insights";
-import { isoDate, money2 } from "@/lib/format";
+import { day, isoDate } from "@/lib/format";
+import { downloadInvoiceDocument, planVoidAndReissue } from "@/lib/invoice-pdf";
+import { computeInvoiceTotalsMinor, formatMinor, fromMinor, mulMinor, toMinor } from "@/lib/money";
+import {
+  buildReminderSchedule,
+  DEFAULT_REMINDER_LADDER,
+  formatReminderForClipboard,
+  loadReminderLadder,
+  saveReminderLadder,
+  type ReminderStep,
+} from "@/lib/reminders";
 import { useDb } from "@/lib/store";
 import type { WorkspaceData } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/app/invoices/$invoiceId")({
   head: () => ({ meta: [{ title: "Invoice · ClientRank" }] }),
@@ -19,9 +44,7 @@ export const Route = createFileRoute("/app/invoices/$invoiceId")({
 
 function Editor({ data }: { data: WorkspaceData }) {
   const { invoiceId } = Route.useParams();
-  const db = useDb();
-  const navigate = Route.useNavigate();
-  const { invoices } = useInsights(data);
+  const { invoices, now } = useInsights(data);
   const view = invoices.find((v) => v.invoice.id === invoiceId);
 
   if (!view) {
@@ -42,11 +65,56 @@ function Editor({ data }: { data: WorkspaceData }) {
     );
   }
 
+  return <InvoiceEditor data={data} view={view} now={now} />;
+}
+
+function InvoiceEditor({
+  data,
+  view,
+  now,
+}: {
+  data: WorkspaceData;
+  view: ReturnType<typeof useInsights>["invoices"][number];
+  now: Date;
+}) {
+  const db = useDb();
+  const navigate = Route.useNavigate();
+  const currency = (data.workspace.currency || "USD").toUpperCase();
+
+  const [ladder, setLadder] = useState<ReminderStep[]>(() => DEFAULT_REMINDER_LADDER.map((s) => ({ ...s })));
+  const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
+  const [editingStepId, setEditingStepId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setLadder(loadReminderLadder(data.workspace.id));
+  }, [data.workspace.id]);
+
   const inv = view.invoice;
   const items = data.invoice_items.filter((i) => i.invoice_id === inv.id).sort((a, z) => a.position - z.position);
-  const subtotal = items.reduce((a, i) => a + i.quantity * i.unit_price, 0);
-  const locked = inv.status === "paid" || inv.status === "void";
+  const paidAmounts = data.payments.filter((p) => p.invoice_id === inv.id).map((p) => p.amount);
+  const totals = computeInvoiceTotalsMinor(items, inv.tax_rate, paidAmounts, currency);
+  const fmt = (minor: number) => formatMinor(minor, currency);
+
+  // SPEC section 5: Sent invoices are never edited directly — void and reissue.
+  const locked = inv.status !== "draft";
   const publicPath = `/i/${inv.public_token}`;
+
+  const schedule = useMemo(
+    () =>
+      buildReminderSchedule(
+        ladder,
+        { status: inv.status, due_date: inv.due_date, number: inv.number },
+        {
+          clientName: view.client?.contact_name || view.client?.name || "there",
+          dueMinor: totals.dueMinor,
+          currency,
+          fromName: data.workspace.name,
+          paymentLink: data.workspace.payment_link,
+        },
+        now,
+      ),
+    [ladder, inv.status, inv.due_date, inv.number, view.client?.contact_name, view.client?.name, totals.dueMinor, currency, data.workspace.name, data.workspace.payment_link, now],
+  );
 
   const copyLink = async () => {
     try {
@@ -56,12 +124,78 @@ function Editor({ data }: { data: WorkspaceData }) {
       toast.error("Could not copy the link", { description: "Open the public page and copy its address instead." });
     }
   };
+
   const recordPayment = () => {
     const today = isoDate(new Date());
-    if (view.due > 0) db.insert("payments", { invoice_id: inv.id, amount: Math.round(view.due * 100) / 100, paid_at: today, method: "Manual" });
+    if (totals.dueMinor > 0) {
+      db.insert("payments", {
+        invoice_id: inv.id,
+        amount: fromMinor(totals.dueMinor, currency),
+        paid_at: today,
+        method: "Manual",
+      });
+    }
     db.update("invoices", inv.id, { status: "paid", paid_at: today });
-    toast.success("Marked as paid");
+    toast.success("Marked as paid — reminders stopped");
   };
+
+  const voidAndReissue = () => {
+    try {
+      const plan = planVoidAndReissue(
+        inv,
+        items,
+        data.invoices.map((i) => i.number),
+      );
+      db.update("invoices", plan.voidInvoiceId, plan.voidChanges);
+      const created = db.insert("invoices", plan.newInvoice);
+      for (const item of plan.newItems) {
+        db.insert("invoice_items", { invoice_id: created.id, ...item });
+      }
+      toast.success(`Voided ${inv.number} and created ${created.number}`);
+      void navigate({ to: "/app/invoices/$invoiceId", params: { invoiceId: created.id } });
+    } catch (err) {
+      toast.error("Could not void and reissue", { description: err instanceof Error ? err.message : "Unknown error" });
+    }
+  };
+
+  const downloadPdf = () => {
+    const filename = downloadInvoiceDocument({
+      number: inv.number,
+      status: inv.status,
+      issue_date: inv.issue_date,
+      due_date: inv.due_date,
+      notes: inv.notes,
+      tax_rate: inv.tax_rate,
+      from_name: data.workspace.name,
+      client_name: view.client?.name ?? "Client",
+      payment_link: data.workspace.payment_link,
+      currency,
+      items,
+      paidAmounts,
+    });
+    toast.success(`Downloaded ${filename}`, { description: "Open in your browser and choose Print → Save as PDF." });
+  };
+
+  const updateLadder = (next: ReminderStep[]) => {
+    setLadder(next);
+    saveReminderLadder(data.workspace.id, next);
+  };
+
+  const updateStep = (id: string, changes: Partial<ReminderStep>) => {
+    updateLadder(ladder.map((s) => (s.id === id ? { ...s, ...changes } : s)));
+  };
+
+  const copyReminder = async (subject: string, body: string) => {
+    try {
+      await navigator.clipboard.writeText(formatReminderForClipboard({ subject, body }));
+      toast.success("Reminder email copied");
+    } catch {
+      toast.error("Could not copy email", { description: "Select and copy the preview text manually." });
+    }
+  };
+
+  const activePreview =
+    schedule.items.find((i) => i.step.id === selectedStepId) ?? schedule.next ?? schedule.items[0] ?? null;
 
   return (
     <Page
@@ -78,20 +212,39 @@ function Editor({ data }: { data: WorkspaceData }) {
         <div className="flex flex-wrap items-center gap-2">
           <InvoiceStatus view={view} />
           {inv.status === "draft" ? (
-            <Button size="sm" onClick={() => db.update("invoices", inv.id, { status: "sent" })} disabled={subtotal <= 0}>
+            <Button size="sm" onClick={() => db.update("invoices", inv.id, { status: "sent" })} disabled={totals.subtotalMinor <= 0}>
               Mark as sent
             </Button>
           ) : null}
           {inv.status === "sent" ? (
             <>
               <Button size="sm" onClick={recordPayment}>
-                Record payment of {money2(view.due)}
+                Record payment of {fmt(totals.dueMinor)}
               </Button>
-              <Button size="sm" variant="outline" onClick={() => db.update("invoices", inv.id, { status: "draft" })}>
-                Back to draft
-              </Button>
+              <AlertDialog>
+                <AlertDialogTrigger asChild>
+                  <Button size="sm" variant="outline">
+                    <RotateCcw /> Void & reissue
+                  </Button>
+                </AlertDialogTrigger>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>Void {inv.number} and reissue?</AlertDialogTitle>
+                    <AlertDialogDescription>
+                      Sent invoices are locked for record accuracy. This marks {inv.number} as void and creates a new editable draft with the next sequential invoice number.
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>Cancel</AlertDialogCancel>
+                    <AlertDialogAction onClick={voidAndReissue}>Void & reissue</AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
             </>
           ) : null}
+          <Button size="sm" variant="outline" onClick={downloadPdf}>
+            <Download /> Download PDF
+          </Button>
           {inv.status !== "draft" ? (
             <>
               <Button size="sm" variant="outline" onClick={() => void copyLink()}>
@@ -106,8 +259,16 @@ function Editor({ data }: { data: WorkspaceData }) {
           ) : (
             <span className="text-xs text-muted-foreground">The public link works once the invoice is sent.</span>
           )}
-          <Soon>Email and online payment: placeholders</Soon>
         </div>
+
+        {inv.status === "sent" ? (
+          <div role="status" className="flex items-center gap-2 rounded-lg border bg-secondary/50 px-3 py-2 text-xs text-muted-foreground">
+            <Lock className="size-3.5 shrink-0" aria-hidden="true" />
+            <span>
+              This sent invoice is locked from direct editing. Use <strong className="font-medium text-foreground">Void & reissue</strong> if you need to change amounts, dates, or line items.
+            </span>
+          </div>
+        ) : null}
 
         {inv.status === "draft" ? <MicButton /> : null}
 
@@ -146,27 +307,30 @@ function Editor({ data }: { data: WorkspaceData }) {
         <Panel title="Line items">
           <div className="space-y-2 p-3">
             {items.length === 0 ? <p className="text-muted-foreground">No lines yet. Add what you are billing for.</p> : null}
-            {items.map((item, index) => (
-              <div key={item.id} className="grid grid-cols-[minmax(0,1fr)_auto] gap-2 sm:grid-cols-[minmax(0,1fr)_5rem_7rem_6.5rem_auto] sm:items-center">
-                <CommitInput
-                  aria-label={`Line ${index + 1} description`}
-                  placeholder="Description"
-                  value={item.description}
-                  maxLength={300}
-                  disabled={locked}
-                  className="col-span-2 sm:col-span-1"
-                  onCommit={(v) => db.update("invoice_items", item.id, { description: v })}
-                />
-                <div className="col-span-2 grid grid-cols-[5rem_7rem_minmax(0,1fr)_auto] items-center gap-2 sm:contents">
-                  <CommitInput aria-label={`Line ${index + 1} quantity`} type="number" min={0} step="any" value={item.quantity} disabled={locked} onCommit={(v) => db.update("invoice_items", item.id, { quantity: toNumber(v, item.quantity, 100000) })} />
-                  <CommitInput aria-label={`Line ${index + 1} unit price`} type="number" min={0} step="any" value={item.unit_price} disabled={locked} onCommit={(v) => db.update("invoice_items", item.id, { unit_price: toNumber(v, item.unit_price) })} />
-                  <span className="num text-right">{money2(item.quantity * item.unit_price)}</span>
-                  <Button variant="ghost" size="icon-sm" aria-label={`Remove line ${index + 1}`} disabled={locked} onClick={() => db.remove("invoice_items", item.id)}>
-                    <Trash2 />
-                  </Button>
+            {items.map((item, index) => {
+              const lineMinor = mulMinor(toMinor(item.unit_price, currency), item.quantity);
+              return (
+                <div key={item.id} className="grid grid-cols-[minmax(0,1fr)_auto] gap-2 sm:grid-cols-[minmax(0,1fr)_5rem_7rem_6.5rem_auto] sm:items-center">
+                  <CommitInput
+                    aria-label={`Line ${index + 1} description`}
+                    placeholder="Description"
+                    value={item.description}
+                    maxLength={300}
+                    disabled={locked}
+                    className="col-span-2 sm:col-span-1"
+                    onCommit={(v) => db.update("invoice_items", item.id, { description: v })}
+                  />
+                  <div className="col-span-2 grid grid-cols-[5rem_7rem_minmax(0,1fr)_auto] items-center gap-2 sm:contents">
+                    <CommitInput aria-label={`Line ${index + 1} quantity`} type="number" min={0} step="any" value={item.quantity} disabled={locked} onCommit={(v) => db.update("invoice_items", item.id, { quantity: toNumber(v, item.quantity, 100000) })} />
+                    <CommitInput aria-label={`Line ${index + 1} unit price`} type="number" min={0} step="any" value={item.unit_price} disabled={locked} onCommit={(v) => db.update("invoice_items", item.id, { unit_price: toNumber(v, item.unit_price) })} />
+                    <span className="num text-right">{fmt(lineMinor)}</span>
+                    <Button variant="ghost" size="icon-sm" aria-label={`Remove line ${index + 1}`} disabled={locked} onClick={() => db.remove("invoice_items", item.id)}>
+                      <Trash2 />
+                    </Button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
             {locked ? null : (
               <Button
                 variant="outline"
@@ -179,18 +343,18 @@ function Editor({ data }: { data: WorkspaceData }) {
           </div>
           <dl className="ml-auto grid w-full max-w-xs grid-cols-2 gap-y-1 border-t p-3 sm:border-t-0">
             <dt className="text-muted-foreground">Subtotal</dt>
-            <dd className="num text-right">{money2(subtotal)}</dd>
+            <dd className="num text-right">{fmt(totals.subtotalMinor)}</dd>
             <dt className="flex items-center gap-2 text-muted-foreground">
               <label htmlFor="inv-tax">Tax %</label>
               <CommitInput id="inv-tax" type="number" min={0} max={100} step="any" value={inv.tax_rate} disabled={locked} className="h-7 w-16" onCommit={(v) => db.update("invoices", inv.id, { tax_rate: toNumber(v, inv.tax_rate, 100) })} />
             </dt>
-            <dd className="num text-right">{money2(view.total - subtotal)}</dd>
+            <dd className="num text-right">{fmt(totals.taxMinor)}</dd>
             <dt className="font-medium">Total</dt>
-            <dd className="num text-right text-base font-medium">{money2(view.total)}</dd>
-            {view.paid > 0 ? (
+            <dd className="num text-right text-base font-medium">{fmt(totals.totalMinor)}</dd>
+            {totals.paidMinor > 0 ? (
               <>
                 <dt className="text-muted-foreground">Paid</dt>
-                <dd className="num text-right">{money2(view.paid)}</dd>
+                <dd className="num text-right">{fmt(totals.paidMinor)}</dd>
               </>
             ) : null}
           </dl>
@@ -200,6 +364,139 @@ function Editor({ data }: { data: WorkspaceData }) {
           <div className="p-3">
             <CommitInput aria-label="Note to client" placeholder="Payment terms, thanks, bank details" value={inv.notes ?? ""} maxLength={1000} disabled={locked} onCommit={(v) => db.update("invoices", inv.id, { notes: v.trim() || null })} />
           </div>
+        </Panel>
+
+        <Panel
+          title="Polite reminder ladder"
+          aside={
+            <button
+              type="button"
+              className="text-xs underline-offset-4 hover:underline"
+              onClick={() => {
+                updateLadder(DEFAULT_REMINDER_LADDER.map((s) => ({ ...s })));
+                toast.success("Reminder templates reset to defaults");
+              }}
+            >
+              Reset defaults
+            </button>
+          }
+        >
+          {!schedule.active && schedule.stoppedReason ? (
+            <div className="border-b bg-secondary/40 px-3 py-2 text-xs text-muted-foreground">
+              {schedule.stoppedReason}
+            </div>
+          ) : null}
+          <ul className="divide-y">
+            {schedule.items.map((item) => {
+              const selected = activePreview?.step.id === item.step.id;
+              const editing = editingStepId === item.step.id;
+              const stateLabel =
+                item.state === "stopped"
+                  ? "Stopped"
+                  : item.state === "disabled"
+                    ? "Off"
+                    : item.state === "due"
+                      ? "Due today"
+                      : item.state === "past"
+                        ? "Ready to send"
+                        : "Upcoming";
+              return (
+                <li key={item.step.id} className={cn("space-y-2 px-3 py-2.5", selected && "bg-accent/30")}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
+                      <Switch
+                        checked={item.step.enabled}
+                        onCheckedChange={(checked) => updateStep(item.step.id, { enabled: checked })}
+                        aria-label={`Enable ${item.step.label}`}
+                      />
+                      <button
+                        type="button"
+                        className="text-left font-medium hover:underline"
+                        onClick={() => setSelectedStepId(item.step.id)}
+                      >
+                        {item.step.label}
+                      </button>
+                      <span className="num text-xs text-muted-foreground">{day(item.scheduledDate)}</span>
+                      <span
+                        className={cn(
+                          "rounded border px-1.5 py-0.5 text-[0.6875rem] font-medium",
+                          item.state === "due" || item.state === "past"
+                            ? "border-warn/40 bg-warn/10 text-warn"
+                            : item.state === "upcoming"
+                              ? "border-primary/40 bg-primary/10 text-primary"
+                              : "border-dashed text-muted-foreground",
+                        )}
+                      >
+                        {stateLabel}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <Button variant="ghost" size="xs" onClick={() => setEditingStepId(editing ? null : item.step.id)}>
+                        {editing ? "Done" : "Edit"}
+                      </Button>
+                      <Button variant="outline" size="xs" onClick={() => void copyReminder(item.subject, item.body)}>
+                        <Copy /> Copy email
+                      </Button>
+                    </div>
+                  </div>
+                  {editing ? (
+                    <div className="space-y-2 border-t pt-2">
+                      <div className="grid gap-2 sm:grid-cols-[8rem_minmax(0,1fr)]">
+                        <div className="space-y-1">
+                          <Label htmlFor={`rm-off-${item.step.id}`}>Offset (days)</Label>
+                          <CommitInput
+                            id={`rm-off-${item.step.id}`}
+                            type="number"
+                            value={item.step.offsetDays}
+                            onCommit={(v) => {
+                              const parsed = Number(v);
+                              if (Number.isFinite(parsed)) updateStep(item.step.id, { offsetDays: Math.round(parsed) });
+                            }}
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label htmlFor={`rm-sub-${item.step.id}`}>Subject template</Label>
+                          <CommitInput
+                            id={`rm-sub-${item.step.id}`}
+                            value={item.step.subjectTemplate}
+                            onCommit={(v) => updateStep(item.step.id, { subjectTemplate: v })}
+                          />
+                        </div>
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor={`rm-body-${item.step.id}`}>Body template</Label>
+                        <Textarea
+                          id={`rm-body-${item.step.id}`}
+                          rows={4}
+                          value={item.step.bodyTemplate}
+                          onChange={(e) => updateStep(item.step.id, { bodyTemplate: e.target.value })}
+                        />
+                        <p className="text-[0.6875rem] text-muted-foreground">
+                          Variables: {"{{client_name}}"}, {"{{invoice_number}}"}, {"{{amount_due}}"}, {"{{due_date}}"}, {"{{payment_line}}"}, {"{{from_name}}"}
+                        </p>
+                      </div>
+                    </div>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+          {activePreview ? (
+            <div className="space-y-1.5 border-t bg-secondary/25 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                  <Mail className="size-3.5" aria-hidden="true" />
+                  Preview: {activePreview.step.label}
+                </p>
+                <span className="text-[0.6875rem] text-muted-foreground">Copy and send manually — auto-stops on payment.</span>
+              </div>
+              <p className="text-xs">
+                <span className="text-muted-foreground">Subject: </span>
+                <span className="font-medium">{activePreview.subject}</span>
+              </p>
+              <pre className="whitespace-pre-wrap font-sans text-xs text-muted-foreground">{activePreview.body}</pre>
+            </div>
+          ) : null}
         </Panel>
 
         {inv.status === "draft" ? (

@@ -1,13 +1,23 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { ArrowRight, Check, Moon, Sun } from "lucide-react";
-import { useMemo, useState } from "react";
+import { ArrowRight, Check, Moon, Plus, Sun, Trash2 } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { TierBadge } from "@/components/bits";
 import { Logo } from "@/components/logo";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { WeightSliders } from "@/components/weight-sliders";
 import { useTheme } from "@/hooks/use-theme";
 import { money } from "@/lib/format";
 import { computeInsights, rankClients } from "@/lib/metrics";
+import {
+  addDemoClient,
+  loadDemoClients,
+  MAX_DEMO_CLIENTS,
+  removeDemoClient,
+  scoreDemoClients,
+  type DemoClientEntry,
+} from "@/lib/onboarding";
 import { PLANS } from "@/lib/plans";
 import { buildSample } from "@/lib/sample";
 import { DEFAULT_WEIGHTS, type Weights } from "@/lib/score";
@@ -44,6 +54,17 @@ const FAQ = [
 function LandingPage() {
   const [theme, setTheme] = useTheme();
   const [weights, setWeights] = useState<Weights>(DEFAULT_WEIGHTS);
+  const [demoMode, setDemoMode] = useState<"sample" | "yours">("sample");
+  const [myClients, setMyClients] = useState<DemoClientEntry[]>([]);
+  const [clientName, setClientName] = useState("");
+  const [hourlyRate, setHourlyRate] = useState("");
+  const [daysLate, setDaysLate] = useState("");
+  const [headache, setHeadache] = useState("1");
+  const [demoError, setDemoError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setMyClients(loadDemoClients());
+  }, []);
 
   const sample = useMemo(() => {
     const now = new Date();
@@ -58,6 +79,27 @@ function LandingPage() {
   );
 
   const target = sample.data.workspace.target_hourly_rate;
+  const scoredMine = useMemo(() => scoreDemoClients(myClients, weights, target), [myClients, weights, target]);
+
+  const handleAddDemoClient = (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = addDemoClient({
+      name: clientName,
+      hourlyRate: hourlyRate.trim() === "" ? null : Number(hourlyRate),
+      avgDaysLate: daysLate.trim() === "" ? null : Number(daysLate),
+      headacheLevel: headache.trim() === "" ? null : Number(headache),
+    });
+    if (!res.ok) {
+      setDemoError(res.error);
+      return;
+    }
+    setMyClients(res.clients);
+    setClientName("");
+    setHourlyRate("");
+    setDaysLate("");
+    setHeadache("1");
+    setDemoError(null);
+  };
 
   return (
     <div className="min-h-screen bg-background text-foreground">
@@ -120,17 +162,170 @@ function LandingPage() {
         {/* Live Demo */}
         <section id="demo" className="scroll-mt-14 border-b bg-secondary/30">
           <div className="mx-auto max-w-6xl space-y-4 px-4 py-12 sm:px-6 sm:py-16">
-            <div className="space-y-1">
-              <h2 className="text-xl font-semibold tracking-tight sm:text-2xl">Live score demo</h2>
-              <p className="text-sm text-muted-foreground">
-                Sample studio data. Drag any slider and watch the client ranking recalculate instantly.
-              </p>
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <div className="space-y-1">
+                <h2 className="text-xl font-semibold tracking-tight sm:text-2xl">Live score demo</h2>
+                <p className="text-sm text-muted-foreground">
+                  {demoMode === "sample"
+                    ? "Sample studio data. Drag any slider and watch the client ranking recalculate instantly."
+                    : `Add up to ${MAX_DEMO_CLIENTS} of your own clients. Saved in your browser and carried over when you sign up.`}
+                </p>
+              </div>
+              <div className="inline-flex rounded-md border bg-card p-0.5">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={demoMode === "sample" ? "default" : "ghost"}
+                  onClick={() => setDemoMode("sample")}
+                >
+                  Sample studio
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={demoMode === "yours" ? "default" : "ghost"}
+                  onClick={() => setDemoMode("yours")}
+                >
+                  Your {MAX_DEMO_CLIENTS} clients{myClients.length > 0 ? ` (${myClients.length})` : ""}
+                </Button>
+              </div>
             </div>
 
             <div className="rounded-lg border bg-card p-4">
               <WeightSliders weights={weights} onChange={setWeights} />
             </div>
 
+            {demoMode === "yours" ? (
+              <div className="space-y-4">
+                <form onSubmit={handleAddDemoClient} className="grid gap-3 rounded-lg border bg-card p-4 sm:grid-cols-2 lg:grid-cols-[minmax(0,2fr)_repeat(3,minmax(0,1fr))_auto] lg:items-end">
+                  <div className="space-y-1">
+                    <Label htmlFor="demo-name" className="text-xs">Client name</Label>
+                    <Input
+                      id="demo-name"
+                      placeholder="e.g. Acme Studio"
+                      value={clientName}
+                      onChange={(e) => setClientName(e.target.value)}
+                      maxLength={160}
+                      disabled={myClients.length >= MAX_DEMO_CLIENTS}
+                      required
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="demo-rate" className="text-xs">Est. $/hr</Label>
+                    <Input
+                      id="demo-rate"
+                      type="number"
+                      min={0}
+                      placeholder={String(target)}
+                      value={hourlyRate}
+                      onChange={(e) => setHourlyRate(e.target.value)}
+                      disabled={myClients.length >= MAX_DEMO_CLIENTS}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="demo-late" className="text-xs">Avg days late</Label>
+                    <Input
+                      id="demo-late"
+                      type="number"
+                      min={0}
+                      placeholder="0"
+                      value={daysLate}
+                      onChange={(e) => setDaysLate(e.target.value)}
+                      disabled={myClients.length >= MAX_DEMO_CLIENTS}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="demo-headache" className="text-xs">Headache (0–3)</Label>
+                    <Input
+                      id="demo-headache"
+                      type="number"
+                      min={0}
+                      max={3}
+                      step={1}
+                      value={headache}
+                      onChange={(e) => setHeadache(e.target.value)}
+                      disabled={myClients.length >= MAX_DEMO_CLIENTS}
+                    />
+                  </div>
+                  <Button type="submit" size="sm" disabled={myClients.length >= MAX_DEMO_CLIENTS || !clientName.trim()}>
+                    <Plus /> Add
+                  </Button>
+                  {demoError ? (
+                    <p role="alert" className="text-xs text-destructive sm:col-span-2 lg:col-span-5">
+                      {demoError}
+                    </p>
+                  ) : null}
+                </form>
+
+                {scoredMine.length === 0 ? (
+                  <div className="rounded-lg border bg-card px-4 py-8 text-center text-sm text-muted-foreground">
+                    Add your first client above to see how they rank—no account required.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto rounded-lg border bg-card">
+                    <table className="w-full min-w-[34rem] text-left">
+                      <thead className="border-b text-xs text-muted-foreground">
+                        <tr>
+                          <th scope="col" className="w-10 px-3 py-2 font-medium">#</th>
+                          <th scope="col" className="px-3 py-2 font-medium">Client</th>
+                          <th scope="col" className="px-3 py-2 text-right font-medium">Score</th>
+                          <th scope="col" className="px-3 py-2 font-medium">Tier</th>
+                          <th scope="col" className="px-3 py-2 text-right font-medium">Suggested tax</th>
+                          <th scope="col" className="w-10 px-3 py-2 font-medium"><span className="sr-only">Remove</span></th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y">
+                        {scoredMine.map((v, idx) => (
+                          <tr key={v.entry.id}>
+                            <td className="num px-3 py-2 text-muted-foreground">{idx + 1}</td>
+                            <td className="px-3 py-2">
+                              <span className="font-medium">{v.entry.name}</span>
+                              <span className="ml-2 text-xs text-muted-foreground">
+                                {[
+                                  v.entry.hourlyRate !== null ? `$${v.entry.hourlyRate}/h` : null,
+                                  v.entry.avgDaysLate !== null ? `${v.entry.avgDaysLate}d late` : null,
+                                  v.entry.headacheLevel !== null ? `headache ${v.entry.headacheLevel}/3` : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(" · ") || "Name only"}
+                              </span>
+                            </td>
+                            <td className="num px-3 py-2 text-right text-base font-medium">
+                              {v.score === null ? "—" : Math.round(v.score)}
+                            </td>
+                            <td className="px-3 py-2">
+                              <TierBadge tier={v.tier} />
+                            </td>
+                            <td className="num px-3 py-2 text-right text-xs text-muted-foreground">
+                              {v.multiplier !== null && v.multiplier > 1 ? `${v.multiplier.toFixed(2)}×` : "1.00×"}
+                            </td>
+                            <td className="px-3 py-2 text-right">
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-xs"
+                                aria-label={`Remove ${v.entry.name}`}
+                                onClick={() => setMyClients(removeDemoClient(v.entry.id))}
+                              >
+                                <Trash2 className="size-3.5" />
+                              </Button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t px-3 py-2.5 text-xs text-muted-foreground">
+                      <span>Saved locally in this browser. Sign up to carry them into your workspace.</span>
+                      <Button asChild size="xs">
+                        <Link to="/auth">
+                          Save &amp; continue <ArrowRight />
+                        </Link>
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
             <div className="overflow-x-auto rounded-lg border bg-card">
               <table className="w-full min-w-[40rem] text-left">
                 <thead className="border-b text-xs text-muted-foreground">
@@ -174,6 +369,7 @@ function LandingPage() {
                 </tbody>
               </table>
             </div>
+            )}
           </div>
         </section>
 

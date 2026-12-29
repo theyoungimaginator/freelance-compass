@@ -15,9 +15,14 @@ import { Route as AuthRouteImport } from './routes/auth'
 import { Route as PrivacyRouteImport } from './routes/privacy'
 import { Route as TermsRouteImport } from './routes/terms'
 import { Route as AppIndexRouteImport } from './routes/app.index'
+import { Route as AppForecastRouteImport } from './routes/app.forecast'
 import { Route as AppProjectsRouteImport } from './routes/app.projects'
+import { Route as AppReviewRouteImport } from './routes/app.review'
+import { Route as AppSalaryRouteImport } from './routes/app.salary'
 import { Route as AppSettingsRouteImport } from './routes/app.settings'
 import { Route as AppTodayRouteImport } from './routes/app.today'
+import { Route as AppToolsRouteImport } from './routes/app.tools'
+import { Route as CsTokenRouteImport } from './routes/cs.$token'
 import { Route as ITokenRouteImport } from './routes/i.$token'
 import { Route as AppClientsIndexRouteImport } from './routes/app.clients.index'
 import { Route as AppClientsClientIdRouteImport } from './routes/app.clients.$clientId'
@@ -54,9 +59,24 @@ const AppIndexRoute = AppIndexRouteImport.update({
   path: '/',
   getParentRoute: () => AppRoute,
 } as any)
+const AppForecastRoute = AppForecastRouteImport.update({
+  id: '/forecast',
+  path: '/forecast',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppProjectsRoute = AppProjectsRouteImport.update({
   id: '/projects',
   path: '/projects',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppReviewRoute = AppReviewRouteImport.update({
+  id: '/review',
+  path: '/review',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppSalaryRoute = AppSalaryRouteImport.update({
+  id: '/salary',
+  path: '/salary',
   getParentRoute: () => AppRoute,
 } as any)
 const AppSettingsRoute = AppSettingsRouteImport.update({
@@ -68,6 +88,16 @@ const AppTodayRoute = AppTodayRouteImport.update({
   id: '/today',
   path: '/today',
   getParentRoute: () => AppRoute,
+} as any)
+const AppToolsRoute = AppToolsRouteImport.update({
+  id: '/tools',
+  path: '/tools',
+  getParentRoute: () => AppRoute,
+} as any)
+const CsTokenRoute = CsTokenRouteImport.update({
+  id: '/cs/$token',
+  path: '/cs/$token',
+  getParentRoute: () => rootRouteImport,
 } as any)
 const ITokenRoute = ITokenRouteImport.update({
   id: '/i/$token',
@@ -101,9 +131,14 @@ export interface FileRoutesByFullPath {
   '/auth': typeof AuthRoute
   '/privacy': typeof PrivacyRoute
   '/terms': typeof TermsRoute
+  '/app/forecast': typeof AppForecastRoute
   '/app/projects': typeof AppProjectsRoute
+  '/app/review': typeof AppReviewRoute
+  '/app/salary': typeof AppSalaryRoute
   '/app/settings': typeof AppSettingsRoute
   '/app/today': typeof AppTodayRoute
+  '/app/tools': typeof AppToolsRoute
+  '/cs/$token': typeof CsTokenRoute
   '/i/$token': typeof ITokenRoute
   '/app/': typeof AppIndexRoute
   '/app/clients/$clientId': typeof AppClientsClientIdRoute
@@ -116,9 +151,14 @@ export interface FileRoutesByTo {
   '/auth': typeof AuthRoute
   '/privacy': typeof PrivacyRoute
   '/terms': typeof TermsRoute
+  '/app/forecast': typeof AppForecastRoute
   '/app/projects': typeof AppProjectsRoute
+  '/app/review': typeof AppReviewRoute
+  '/app/salary': typeof AppSalaryRoute
   '/app/settings': typeof AppSettingsRoute
   '/app/today': typeof AppTodayRoute
+  '/app/tools': typeof AppToolsRoute
+  '/cs/$token': typeof CsTokenRoute
   '/i/$token': typeof ITokenRoute
   '/app': typeof AppIndexRoute
   '/app/clients/$clientId': typeof AppClientsClientIdRoute
@@ -133,9 +173,14 @@ export interface FileRoutesById {
   '/auth': typeof AuthRoute
   '/privacy': typeof PrivacyRoute
   '/terms': typeof TermsRoute
+  '/app/forecast': typeof AppForecastRoute
   '/app/projects': typeof AppProjectsRoute
+  '/app/review': typeof AppReviewRoute
+  '/app/salary': typeof AppSalaryRoute
   '/app/settings': typeof AppSettingsRoute
   '/app/today': typeof AppTodayRoute
+  '/app/tools': typeof AppToolsRoute
+  '/cs/$token': typeof CsTokenRoute
   '/i/$token': typeof ITokenRoute
   '/app/': typeof AppIndexRoute
   '/app/clients/$clientId': typeof AppClientsClientIdRoute
@@ -151,9 +196,14 @@ export interface FileRouteTypes {
     | '/auth'
     | '/privacy'
     | '/terms'
+    | '/app/forecast'
     | '/app/projects'
+    | '/app/review'
+    | '/app/salary'
     | '/app/settings'
     | '/app/today'
+    | '/app/tools'
+    | '/cs/$token'
     | '/i/$token'
     | '/app/'
     | '/app/clients/$clientId'
@@ -166,9 +216,14 @@ export interface FileRouteTypes {
     | '/auth'
     | '/privacy'
     | '/terms'
+    | '/app/forecast'
     | '/app/projects'
+    | '/app/review'
+    | '/app/salary'
     | '/app/settings'
     | '/app/today'
+    | '/app/tools'
+    | '/cs/$token'
     | '/i/$token'
     | '/app'
     | '/app/clients/$clientId'
@@ -182,9 +237,14 @@ export interface FileRouteTypes {
     | '/auth'
     | '/privacy'
     | '/terms'
+    | '/app/forecast'
     | '/app/projects'
+    | '/app/review'
+    | '/app/salary'
     | '/app/settings'
     | '/app/today'
+    | '/app/tools'
+    | '/cs/$token'
     | '/i/$token'
     | '/app/'
     | '/app/clients/$clientId'
@@ -199,6 +259,7 @@ export interface RootRouteChildren {
   AuthRoute: typeof AuthRoute
   PrivacyRoute: typeof PrivacyRoute
   TermsRoute: typeof TermsRoute
+  CsTokenRoute: typeof CsTokenRoute
   ITokenRoute: typeof ITokenRoute
 }
 
@@ -246,11 +307,32 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppIndexRouteImport
       parentRoute: typeof AppRoute
     }
+    '/app/forecast': {
+      id: '/app/forecast'
+      path: '/forecast'
+      fullPath: '/app/forecast'
+      preLoaderRoute: typeof AppForecastRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/app/projects': {
       id: '/app/projects'
       path: '/projects'
       fullPath: '/app/projects'
       preLoaderRoute: typeof AppProjectsRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/app/review': {
+      id: '/app/review'
+      path: '/review'
+      fullPath: '/app/review'
+      preLoaderRoute: typeof AppReviewRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/app/salary': {
+      id: '/app/salary'
+      path: '/salary'
+      fullPath: '/app/salary'
+      preLoaderRoute: typeof AppSalaryRouteImport
       parentRoute: typeof AppRoute
     }
     '/app/settings': {
@@ -266,6 +348,20 @@ declare module '@tanstack/react-router' {
       fullPath: '/app/today'
       preLoaderRoute: typeof AppTodayRouteImport
       parentRoute: typeof AppRoute
+    }
+    '/app/tools': {
+      id: '/app/tools'
+      path: '/tools'
+      fullPath: '/app/tools'
+      preLoaderRoute: typeof AppToolsRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/cs/$token': {
+      id: '/cs/$token'
+      path: '/cs/$token'
+      fullPath: '/cs/$token'
+      preLoaderRoute: typeof CsTokenRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/i/$token': {
       id: '/i/$token'
@@ -306,9 +402,13 @@ declare module '@tanstack/react-router' {
 }
 
 interface AppRouteChildren {
+  AppForecastRoute: typeof AppForecastRoute
   AppProjectsRoute: typeof AppProjectsRoute
+  AppReviewRoute: typeof AppReviewRoute
+  AppSalaryRoute: typeof AppSalaryRoute
   AppSettingsRoute: typeof AppSettingsRoute
   AppTodayRoute: typeof AppTodayRoute
+  AppToolsRoute: typeof AppToolsRoute
   AppIndexRoute: typeof AppIndexRoute
   AppClientsClientIdRoute: typeof AppClientsClientIdRoute
   AppInvoicesInvoiceIdRoute: typeof AppInvoicesInvoiceIdRoute
@@ -317,9 +417,13 @@ interface AppRouteChildren {
 }
 
 const AppRouteChildren: AppRouteChildren = {
+  AppForecastRoute: AppForecastRoute,
   AppProjectsRoute: AppProjectsRoute,
+  AppReviewRoute: AppReviewRoute,
+  AppSalaryRoute: AppSalaryRoute,
   AppSettingsRoute: AppSettingsRoute,
   AppTodayRoute: AppTodayRoute,
+  AppToolsRoute: AppToolsRoute,
   AppIndexRoute: AppIndexRoute,
   AppClientsClientIdRoute: AppClientsClientIdRoute,
   AppInvoicesInvoiceIdRoute: AppInvoicesInvoiceIdRoute,
@@ -335,6 +439,7 @@ const rootRouteChildren: RootRouteChildren = {
   AuthRoute: AuthRoute,
   PrivacyRoute: PrivacyRoute,
   TermsRoute: TermsRoute,
+  CsTokenRoute: CsTokenRoute,
   ITokenRoute: ITokenRoute,
 }
 export const routeTree = rootRouteImport

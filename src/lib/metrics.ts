@@ -1,7 +1,9 @@
-import { addDays, differenceInCalendarDays, differenceInCalendarMonths, parseISO, startOfWeek } from "date-fns";
-import { clamp, computeScore, DEFAULT_WEIGHTS, headacheMultiplier, tierFor, type Factors, type Tier, type Weights } from "./score";
+import { addDays, differenceInCalendarDays, parseISO, startOfWeek } from "date-fns";
 import { isoDate } from "./format";
-import type { Client, Invoice, Lead, Project, ScoreSettings, WaitingPeriod, WorkspaceData } from "./types";
+import type { LocalExt } from "./local-ext";
+import { computeInvoiceMinor, fromMinor, sumMinor, toMinor } from "./money";
+import { clamp, computeScore, DEFAULT_WEIGHTS, headacheMultiplier, tierFor, type Factors, type Tier, type Weights } from "./score";
+import type { Client, Invoice, Lead, Project, ScoreSettings, Task, WaitingPeriod, WorkspaceData } from "./types";
 
 function groupBy<T>(rows: T[], key: (row: T) => string): Map<string, T[]> {
   const map = new Map<string, T[]>();
@@ -15,16 +17,17 @@ function groupBy<T>(rows: T[], key: (row: T) => string): Map<string, T[]> {
 }
 const sum = (ns: number[]) => ns.reduce((a, b) => a + b, 0);
 
-export function weightsFrom(settings: ScoreSettings | undefined): Weights {
-  if (!settings) return DEFAULT_WEIGHTS;
+export function weightsFrom(settings: ScoreSettings | undefined, ext?: LocalExt): Weights {
+  const extra = ext?.scoreWeightsExtra;
+  if (!settings && !extra) return DEFAULT_WEIGHTS;
   return {
-    profit: settings.w_profit,
-    payment: settings.w_payment,
-    headache: settings.w_headache ?? settings.w_calm ?? DEFAULT_WEIGHTS.headache,
-    speed: settings.w_speed ?? DEFAULT_WEIGHTS.speed,
-    scope: settings.w_scope,
-    loyalty: settings.w_loyalty,
-    referrals: settings.w_referrals ?? DEFAULT_WEIGHTS.referrals,
+    profit: settings?.w_profit ?? DEFAULT_WEIGHTS.profit,
+    payment: settings?.w_payment ?? DEFAULT_WEIGHTS.payment,
+    headache: extra?.w_headache ?? settings?.w_headache ?? settings?.w_calm ?? DEFAULT_WEIGHTS.headache,
+    speed: extra?.w_speed ?? settings?.w_speed ?? DEFAULT_WEIGHTS.speed,
+    scope: settings?.w_scope ?? DEFAULT_WEIGHTS.scope,
+    loyalty: settings?.w_loyalty ?? DEFAULT_WEIGHTS.loyalty,
+    referrals: extra?.w_referrals ?? settings?.w_referrals ?? DEFAULT_WEIGHTS.referrals,
   };
 }
 
@@ -44,12 +47,14 @@ export function addWorkdays(date: Date, days: number): Date {
   return result;
 }
 
+export type WaitPeriodRange = Pick<WaitingPeriod, "started_at" | "ended_at">;
+
 /**
  * "Waiting on client" pauses the deadline: counts Monday–Friday working days lost
  * across all waiting periods, with overlapping waits counted once.
  * Uses half-open [start, end) calendar days so Mon 4th -> Wed 6th is 2 working days.
  */
-export function waitingDays(periods: Pick<WaitingPeriod, "started_at" | "ended_at">[], now: Date): number {
+export function waitingDays(periods: WaitPeriodRange[], now: Date): number {
   const seen = new Set<string>();
   for (const p of periods) {
     const startRaw = parseISO(p.started_at);
@@ -62,13 +67,78 @@ export function waitingDays(periods: Pick<WaitingPeriod, "started_at" | "ended_a
   }
   return seen.size;
 }
-export function effectiveDeadline(
-  deadline: string | null,
-  periods: Pick<WaitingPeriod, "started_at" | "ended_at">[],
-  now: Date,
-): string | null {
+
+export function effectiveDeadline(deadline: string | null, periods: WaitPeriodRange[], now: Date): string | null {
   if (!deadline) return null;
   return isoDate(addWorkdays(parseISO(deadline), waitingDays(periods, now)));
+}
+
+function collectCascadePeriods(
+  itemId: string,
+  getOwnPeriods: (id: string) => WaitPeriodRange[],
+  getDependencyId: (id: string) => string | null | undefined,
+): WaitPeriodRange[] {
+  const allPeriods: WaitPeriodRange[] = [];
+  const visited = new Set<string>();
+  let cur: string | null | undefined = itemId;
+  while (cur && !visited.has(cur)) {
+    visited.add(cur);
+    allPeriods.push(...getOwnPeriods(cur));
+    cur = getDependencyId(cur);
+  }
+  return allPeriods;
+}
+
+/**
+ * Computes waiting days over the union of an item's own waiting periods and
+ * all upstream dependency periods (with cycle detection; overlapping waits counted once).
+ */
+export function cascadeWaitingDays(
+  itemId: string,
+  getOwnPeriods: (id: string) => WaitPeriodRange[],
+  getDependencyId: (id: string) => string | null | undefined,
+  now: Date,
+): number {
+  return waitingDays(collectCascadePeriods(itemId, getOwnPeriods, getDependencyId), now);
+}
+
+/**
+ * Computes a task's effective due date by shifting its due_date by the union of
+ * waiting periods across its own project (including project dependencies) and
+ * any upstream dependency tasks' projects (with cycle detection).
+ */
+export function effectiveTaskDueDate(
+  task: Pick<Task, "id" | "project_id" | "due_date" | "depends_on_task_id">,
+  waitsByProject: Map<string, WaitPeriodRange[]> | Record<string, WaitPeriodRange[]>,
+  allTasks: Pick<Task, "id" | "project_id" | "due_date" | "depends_on_task_id">[],
+  projectMeta: Record<string, { completed_at?: string | null; depends_on_project_id?: string | null }>,
+  now: Date,
+  taskDeps?: Record<string, string | null>,
+): string | null {
+  if (!task.due_date) return null;
+  const taskMap = new Map(allTasks.map((t) => [t.id, t]));
+  const getProjectWaits = (projectId: string): WaitPeriodRange[] =>
+    waitsByProject instanceof Map ? (waitsByProject.get(projectId) ?? []) : (waitsByProject[projectId] ?? []);
+  const getProjectDep = (projectId: string): string | null | undefined => projectMeta[projectId]?.depends_on_project_id;
+
+  const periods: WaitPeriodRange[] = [];
+  const visitedTasks = new Set<string>();
+  const visitedProjects = new Set<string>();
+
+  let curTask: Pick<Task, "id" | "project_id" | "due_date" | "depends_on_task_id"> | undefined = task;
+  while (curTask && !visitedTasks.has(curTask.id)) {
+    visitedTasks.add(curTask.id);
+    let curProj: string | null | undefined = curTask.project_id;
+    while (curProj && !visitedProjects.has(curProj)) {
+      visitedProjects.add(curProj);
+      periods.push(...getProjectWaits(curProj));
+      curProj = getProjectDep(curProj);
+    }
+    const nextTaskId: string | null = curTask.depends_on_task_id ?? taskDeps?.[curTask.id] ?? null;
+    curTask = nextTaskId ? taskMap.get(nextTaskId) : undefined;
+  }
+
+  return effectiveDeadline(task.due_date, periods, now);
 }
 
 export interface InvoiceView {
@@ -77,6 +147,12 @@ export interface InvoiceView {
   total: number;
   paid: number;
   due: number;
+  totalCents: number;
+  paidCents: number;
+  dueCents: number;
+  currency: string;
+  partlyPaid: boolean;
+  viewed: boolean;
   /** > 0 when the invoice is sent, unpaid and past its due date. */
   overdueDays: number;
   /** Days until due for sent, unpaid invoices that are not overdue. */
@@ -86,6 +162,9 @@ export interface ProjectView {
   project: Project;
   client: Client | undefined;
   hoursTracked: number;
+  billableHours: number;
+  nonBillableHours: number;
+  expensesCents: number;
   remainingHours: number;
   rate: number;
   waitingDays: number;
@@ -98,6 +177,9 @@ export interface ClientBase {
   factors: Factors;
   hours: number;
   revenue: number;
+  paidRevenue: number;
+  expenses: number;
+  avgDaysLate: number | null;
   realRate: number | null;
   owed: number;
   overdue: number;
@@ -119,6 +201,9 @@ export interface ForecastWeek {
   hours: number;
   value: number;
   pipelineHours: number;
+  pipelineValue: number;
+  capacityHours: number;
+  leaveDays: number;
   threshold: number;
   low: boolean;
   items: { name: string; hours: number }[];
@@ -133,14 +218,37 @@ export interface Insights {
 
 function workdaysBetween(from: Date, to: Date): number {
   let n = 0;
-  for (let d = from; d <= to; d = addDays(d, 1)) if (d.getDay() !== 0 && d.getDay() !== 6) n += 1;
+  for (let d = from; d <= to; d = addDays(d, 1)) if (isWorkday(d)) n += 1;
   return n;
 }
 
-export function computeInsights(data: WorkspaceData, now: Date): Insights {
+function leaveWorkdaysInRange(from: Date, to: Date, leavePeriods: WorkspaceData["leave_periods"]): number {
+  if (from > to || leavePeriods.length === 0) return 0;
+  const seen = new Set<string>();
+  const fromIso = isoDate(from);
+  const toIso = isoDate(to);
+  for (const lp of leavePeriods) {
+    const rawStart = typeof lp["starts_on"] === "string" ? lp["starts_on"].slice(0, 10) : "";
+    const rawEnd = typeof lp["ends_on"] === "string" ? lp["ends_on"].slice(0, 10) : rawStart;
+    if (!rawStart || !rawEnd) continue;
+    const startStr = rawStart > fromIso ? rawStart : fromIso;
+    const endStr = rawEnd < toIso ? rawEnd : toIso;
+    if (startStr > endStr) continue;
+    const start = parseISO(startStr);
+    const end = parseISO(endStr);
+    for (let d = start; d <= end; d = addDays(d, 1)) {
+      if (isWorkday(d)) seen.add(isoDate(d));
+    }
+  }
+  return seen.size;
+}
+
+export function computeInsights(data: WorkspaceData, now: Date, ext?: LocalExt): Insights {
   const today = parseISO(isoDate(now));
+  const workspaceCurrency = data.workspace.currency || "USD";
   const target = data.workspace.target_hourly_rate;
   const clientById = new Map(data.clients.map((c) => [c.id, c]));
+  const projectById = new Map(data.projects.map((p) => [p.id, p]));
   const itemsByInvoice = groupBy(data.invoice_items, (i) => i.invoice_id);
   const paymentsByInvoice = groupBy(data.payments, (p) => p.invoice_id);
   const projectsByClient = groupBy(data.projects, (p) => p.client_id);
@@ -151,28 +259,62 @@ export function computeInsights(data: WorkspaceData, now: Date): Insights {
   const deliverablesByProject = groupBy(data.deliverables, (d) => d.project_id);
   const interactionsByClient = groupBy(data.interactions, (i) => i.client_id);
 
+  const expensesByProject = new Map<string, number>();
+  for (const exp of ext?.projectExpenses ?? []) {
+    expensesByProject.set(exp.project_id, (expensesByProject.get(exp.project_id) ?? 0) + exp.amount_cents);
+  }
+
   const invoices: InvoiceView[] = data.invoices.map((invoice) => {
-    const subtotal = sum((itemsByInvoice.get(invoice.id) ?? []).map((i) => i.quantity * i.unit_price));
-    const total = subtotal * (1 + invoice.tax_rate / 100);
-    const paid = sum((paymentsByInvoice.get(invoice.id) ?? []).map((p) => p.amount));
+    const meta = ext?.invoiceMeta[invoice.id];
+    const currency = meta?.currency || workspaceCurrency;
+    const items = (itemsByInvoice.get(invoice.id) ?? []).map((i) => ({
+      quantity: i.quantity,
+      unitPriceCents: ext?.itemUnitPriceCents[i.id] ?? toMinor(i.unit_price, currency),
+    }));
+    const paidCents = sumMinor(
+      (paymentsByInvoice.get(invoice.id) ?? []).map((p) => ext?.paymentCents[p.id]?.amount_cents ?? toMinor(p.amount, currency)),
+    );
+    const calc = computeInvoiceMinor({
+      items,
+      discountCents: meta?.discount_cents ?? 0,
+      taxRatePct: invoice.tax_rate,
+      lateFeeCents: meta?.late_fee_cents ?? 0,
+      paidCents,
+    });
     const open = invoice.status === "sent";
+    const dueCents = open ? calc.dueCents : 0;
     const days = differenceInCalendarDays(today, parseISO(invoice.due_date));
     return {
       invoice,
       client: clientById.get(invoice.client_id),
-      total,
-      paid,
-      due: open ? Math.max(0, total - paid) : 0,
+      total: fromMinor(calc.totalCents, currency),
+      paid: fromMinor(calc.paidCents, currency),
+      due: open ? fromMinor(dueCents, currency) : 0,
+      totalCents: calc.totalCents,
+      paidCents: calc.paidCents,
+      dueCents,
+      currency,
+      partlyPaid: open && calc.paidCents > 0 && dueCents > 0,
+      viewed: Boolean(meta?.viewed_at),
       overdueDays: open && days > 0 ? days : 0,
       dueInDays: open && days <= 0 ? -days : null,
     };
   });
   const invoicesByClient = groupBy(invoices, (v) => v.invoice.client_id);
 
+  const getProjectDep = (projectId: string): string | null | undefined =>
+    ext?.projectMeta[projectId]?.depends_on_project_id ?? projectById.get(projectId)?.depends_on_project_id;
+
   const projects: ProjectView[] = data.projects.map((project) => {
     const tasks = tasksByProject.get(project.id) ?? [];
     const entries = timeByProject.get(project.id) ?? [];
     const waits = waitsByProject.get(project.id) ?? [];
+    const cascadedPeriods = collectCascadePeriods(project.id, (pid) => waitsByProject.get(pid) ?? [], getProjectDep);
+    const waitDays = waitingDays(cascadedPeriods, now);
+    const billableHours = sum(entries.filter((e) => e.billable).map((e) => e.minutes)) / 60;
+    const nonBillableHours = sum(entries.filter((e) => !e.billable).map((e) => e.minutes)) / 60;
+    const hoursTracked = billableHours + nonBillableHours;
+    const expensesCents = expensesByProject.get(project.id) ?? 0;
     const estimate = sum(tasks.map((t) => t.estimate_hours));
     const rate =
       project.billing_type === "hourly"
@@ -183,42 +325,46 @@ export function computeInsights(data: WorkspaceData, now: Date): Insights {
     return {
       project,
       client: clientById.get(project.client_id),
-      hoursTracked: sum(entries.map((e) => e.minutes)) / 60,
+      hoursTracked,
+      billableHours,
+      nonBillableHours,
+      expensesCents,
       remainingHours: sum(tasks.filter((t) => !t.done).map((t) => t.estimate_hours)),
       rate,
-      waitingDays: waitingDays(waits, now),
+      waitingDays: waitDays,
       openWaiting: waits.find((w) => !w.ended_at),
-      deadline: effectiveDeadline(project.deadline, waits, now),
+      deadline: effectiveDeadline(project.deadline, cascadedPeriods, now),
       running: entries.find((e) => !e.ended_at),
     };
   });
   const projectViewById = new Map(projects.map((p) => [p.project.id, p]));
 
-  const yearAgo = addDays(today, -365);
   const billed = (v: InvoiceView) => v.invoice.status === "sent" || v.invoice.status === "paid";
-  const revenue12 = new Map<string, number>();
-  for (const c of data.clients) {
-    const list = (invoicesByClient.get(c.id) ?? []).filter(
-      (v) => billed(v) && parseISO(v.invoice.issue_date) >= yearAgo,
-    );
-    revenue12.set(c.id, sum(list.map((v) => v.total)));
-  }
-  const topRevenue = Math.max(0, ...revenue12.values());
 
   const clients: ClientBase[] = data.clients.map((client) => {
     const cProjects = projectsByClient.get(client.id) ?? [];
     const cInvoices = invoicesByClient.get(client.id) ?? [];
     const hours = sum(cProjects.map((p) => projectViewById.get(p.id)?.hoursTracked ?? 0));
     const revenue = sum(cInvoices.filter(billed).map((v) => v.total));
-    const realRate = hours >= 1 && revenue > 0 ? revenue / hours : null;
+    const paidRevenue = sum(
+      cInvoices.filter((v) => v.invoice.status !== "void").map((v) => fromMinor(v.paidCents, v.currency)),
+    );
+    const expenses = sum(
+      cProjects.map((p) => fromMinor(projectViewById.get(p.id)?.expensesCents ?? 0, workspaceCurrency)),
+    );
+    // SPEC §4 Profit: paid amount minus expenses, divided by all hours (billable + non-billable).
+    const realRate = hours >= 1 && paidRevenue > 0 ? Math.max(0, (paidRevenue - expenses) / hours) : null;
 
     // Payment speed: 100 - 5 * avg days late (open overdue invoices count days so far).
     const lateness: number[] = [];
     for (const v of cInvoices) {
       if (v.invoice.status === "paid" && v.invoice.paid_at) {
         lateness.push(Math.max(0, differenceInCalendarDays(parseISO(v.invoice.paid_at), parseISO(v.invoice.due_date))));
-      } else if (v.overdueDays > 0) lateness.push(v.overdueDays);
+      } else if (v.overdueDays > 0) {
+        lateness.push(v.overdueDays);
+      }
     }
+    const avgDaysLate = lateness.length === 0 ? null : sum(lateness) / lateness.length;
 
     // Headache: 100 - 25 * weighted average log (0–4); recent 90 days count double.
     const cInteractions = interactionsByClient.get(client.id) ?? [];
@@ -235,11 +381,12 @@ export function computeInsights(data: WorkspaceData, now: Date): Insights {
     // Completion speed: 100 * planned days / actual days (excludes waiting days).
     const speedRatios: number[] = [];
     for (const p of cProjects) {
-      if (!p.start_date || !p.deadline || !p.completed_at) continue;
+      const completedAt = ext?.projectMeta[p.id]?.completed_at ?? p.completed_at;
+      if (!p.start_date || !p.deadline || !completedAt) continue;
       const start = parseISO(p.start_date);
       const planned = Math.max(1, differenceInCalendarDays(parseISO(p.deadline), start));
-      const waited = waitingDays(waitsByProject.get(p.id) ?? [], now);
-      const actual = Math.max(1, differenceInCalendarDays(parseISO(p.completed_at), start) - waited);
+      const waited = projectViewById.get(p.id)?.waitingDays ?? waitingDays(waitsByProject.get(p.id) ?? [], now);
+      const actual = Math.max(1, differenceInCalendarDays(parseISO(completedAt), start) - waited);
       speedRatios.push(clamp((100 * planned) / actual));
     }
 
@@ -253,11 +400,11 @@ export function computeInsights(data: WorkspaceData, now: Date): Insights {
     const completedProjects = cProjects.filter((p) => p.status === "done").length;
 
     // Referrals: 34 * referrals (manual).
-    const referralsCount = client.referrals ?? null;
+    const referralsCount = ext?.clientReferrals[client.id] ?? client.referrals ?? null;
 
     const factors: Factors = {
       profit: realRate === null || target <= 0 ? null : clamp(50 * (realRate / target)),
-      payment: lateness.length === 0 ? null : clamp(100 - 5 * (sum(lateness) / lateness.length)),
+      payment: avgDaysLate === null ? null : clamp(100 - 5 * avgDaysLate),
       headache: headacheWeight === 0 ? null : clamp(100 - 25 * (headacheSum / headacheWeight)),
       speed: speedRatios.length === 0 ? null : clamp(sum(speedRatios) / speedRatios.length),
       scope: deliverablesCount === 0 ? null : clamp(100 * (1 - unpaidExtras / deliverablesCount)),
@@ -269,13 +416,17 @@ export function computeInsights(data: WorkspaceData, now: Date): Insights {
       factors,
       hours,
       revenue,
+      paidRevenue,
+      expenses,
+      avgDaysLate,
       realRate,
       owed: sum(cInvoices.map((v) => v.due)),
       overdue: sum(cInvoices.filter((v) => v.overdueDays > 0).map((v) => v.due)),
     };
   });
 
-  // Forecast: remaining task hours spread over the working days left until each deadline.
+  // Forecast: remaining task hours spread over the working days left until each deadline,
+  // subtracting leave_periods working days from capacity.
   const fs = data.forecast_settings[0];
   const capacity = fs?.weekly_capacity_hours ?? 32;
   const lowAt = fs?.low_week_threshold_hours ?? 16;
@@ -300,21 +451,50 @@ export function computeInsights(data: WorkspaceData, now: Date): Insights {
         value += h * pv.rate;
       }
     }
-    const pipelineHours = sum(data.leads.map((l) => leadHours(l, start, end)));
+    const pipelineHours = sum(data.leads.map((l) => leadHours(l, start, end, ext)));
+    const pipelineValue = sum(data.leads.map((l) => leadValue(l, start, end, ext)));
     const booked = sum(items.map((x) => x.hours));
-    const threshold = i === 0 ? (lowAt * workdaysBetween(from, end)) / 5 : lowAt;
-    return { start: isoDate(start), hours: booked, value, pipelineHours, threshold, low: booked < threshold, items };
+    const weekWorkdays = from <= end ? workdaysBetween(from, end) : 0;
+    const leaveDays = leaveWorkdaysInRange(from, end, data.leave_periods);
+    const effectiveWorkdays = Math.max(0, weekWorkdays - leaveDays);
+    const capacityHours = Math.max(0, (capacity * effectiveWorkdays) / 5);
+    const threshold = (lowAt * effectiveWorkdays) / 5;
+    return {
+      start: isoDate(start),
+      hours: booked,
+      value,
+      pipelineHours,
+      pipelineValue,
+      capacityHours,
+      leaveDays,
+      threshold,
+      low: effectiveWorkdays > 0 && booked < threshold,
+      items,
+    };
   });
 
   return { invoices, projects, clients, weeks, capacity };
 }
 
-function leadHours(lead: Lead, start: Date, end: Date): number {
-  if ((lead.stage !== "quoted" && lead.stage !== "quote_due") || !lead.expected_start) return 0;
+function leadProbability(lead: Lead, ext?: LocalExt): number {
+  return ext?.leadStageProbabilities[lead.stage] ?? lead.probability;
+}
+
+function leadHours(lead: Lead, start: Date, end: Date, ext?: LocalExt): number {
+  if ((lead.stage !== "quoted" && lead.stage !== "quote_due" && lead.stage !== "new") || !lead.expected_start) return 0;
   const from = parseISO(lead.expected_start);
-  const to = addDays(from, (lead.est_weeks ?? 1) * 7 - 1);
+  const to = addDays(from, Math.max(1, lead.est_weeks ?? 1) * 7 - 1);
   if (to < start || from > end) return 0;
-  return ((lead.weekly_hours ?? 0) * lead.probability) / 100;
+  return ((lead.weekly_hours ?? 0) * leadProbability(lead, ext)) / 100;
+}
+
+function leadValue(lead: Lead, start: Date, end: Date, ext?: LocalExt): number {
+  if ((lead.stage !== "quoted" && lead.stage !== "quote_due" && lead.stage !== "new") || !lead.expected_start) return 0;
+  const from = parseISO(lead.expected_start);
+  const weeksCount = Math.max(1, lead.est_weeks ?? 1);
+  const to = addDays(from, weeksCount * 7 - 1);
+  if (to < start || from > end) return 0;
+  return (((lead.est_value ?? 0) * leadProbability(lead, ext)) / 100) / weeksCount;
 }
 
 /** Applies weights to the factors and ranks clients. Cheap, so sliders can call it on every move. */
@@ -372,7 +552,10 @@ export interface SalaryView {
 export function computeSalary(data: WorkspaceData, invoices: InvoiceView[], now: Date): SalaryView {
   const s = data.salary_settings[0];
   const month = isoDate(now).slice(0, 7);
-  const received = sum(data.payments.filter((p) => p.paid_at.startsWith(month)).map((p) => p.amount));
+  const nonVoidInvoiceIds = new Set(data.invoices.filter((i) => i.status !== "void").map((i) => i.id));
+  const received = sum(
+    data.payments.filter((p) => nonVoidInvoiceIds.has(p.invoice_id) && p.paid_at.startsWith(month)).map((p) => p.amount),
+  );
   const expected = sum(invoices.filter((v) => v.due > 0 && v.invoice.due_date.startsWith(month)).map((v) => v.due));
   const taxPct = s?.tax_rate_pct ?? 25;
   const expenses = s?.monthly_expenses ?? 0;
