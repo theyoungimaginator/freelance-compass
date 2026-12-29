@@ -13,11 +13,16 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as AppRouteImport } from './routes/app'
 import { Route as AuthRouteImport } from './routes/auth'
 import { Route as PrivacyRouteImport } from './routes/privacy'
+import { Route as ResetPasswordRouteImport } from './routes/reset-password'
 import { Route as TermsRouteImport } from './routes/terms'
 import { Route as AppIndexRouteImport } from './routes/app.index'
+import { Route as AppForecastRouteImport } from './routes/app.forecast'
 import { Route as AppProjectsRouteImport } from './routes/app.projects'
+import { Route as AppReviewRouteImport } from './routes/app.review'
+import { Route as AppSalaryRouteImport } from './routes/app.salary'
 import { Route as AppSettingsRouteImport } from './routes/app.settings'
 import { Route as AppTodayRouteImport } from './routes/app.today'
+import { Route as AppToolsRouteImport } from './routes/app.tools'
 import { Route as ITokenRouteImport } from './routes/i.$token'
 import { Route as AppClientsIndexRouteImport } from './routes/app.clients.index'
 import { Route as AppClientsClientIdRouteImport } from './routes/app.clients.$clientId'
@@ -44,6 +49,11 @@ const PrivacyRoute = PrivacyRouteImport.update({
   path: '/privacy',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ResetPasswordRoute = ResetPasswordRouteImport.update({
+  id: '/reset-password',
+  path: '/reset-password',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const TermsRoute = TermsRouteImport.update({
   id: '/terms',
   path: '/terms',
@@ -54,9 +64,24 @@ const AppIndexRoute = AppIndexRouteImport.update({
   path: '/',
   getParentRoute: () => AppRoute,
 } as any)
+const AppForecastRoute = AppForecastRouteImport.update({
+  id: '/forecast',
+  path: '/forecast',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppProjectsRoute = AppProjectsRouteImport.update({
   id: '/projects',
   path: '/projects',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppReviewRoute = AppReviewRouteImport.update({
+  id: '/review',
+  path: '/review',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppSalaryRoute = AppSalaryRouteImport.update({
+  id: '/salary',
+  path: '/salary',
   getParentRoute: () => AppRoute,
 } as any)
 const AppSettingsRoute = AppSettingsRouteImport.update({
@@ -67,6 +92,11 @@ const AppSettingsRoute = AppSettingsRouteImport.update({
 const AppTodayRoute = AppTodayRouteImport.update({
   id: '/today',
   path: '/today',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppToolsRoute = AppToolsRouteImport.update({
+  id: '/tools',
+  path: '/tools',
   getParentRoute: () => AppRoute,
 } as any)
 const ITokenRoute = ITokenRouteImport.update({
@@ -100,10 +130,15 @@ export interface FileRoutesByFullPath {
   '/app': typeof AppRouteWithChildren
   '/auth': typeof AuthRoute
   '/privacy': typeof PrivacyRoute
+  '/reset-password': typeof ResetPasswordRoute
   '/terms': typeof TermsRoute
+  '/app/forecast': typeof AppForecastRoute
   '/app/projects': typeof AppProjectsRoute
+  '/app/review': typeof AppReviewRoute
+  '/app/salary': typeof AppSalaryRoute
   '/app/settings': typeof AppSettingsRoute
   '/app/today': typeof AppTodayRoute
+  '/app/tools': typeof AppToolsRoute
   '/i/$token': typeof ITokenRoute
   '/app/': typeof AppIndexRoute
   '/app/clients/$clientId': typeof AppClientsClientIdRoute
@@ -115,10 +150,15 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/auth': typeof AuthRoute
   '/privacy': typeof PrivacyRoute
+  '/reset-password': typeof ResetPasswordRoute
   '/terms': typeof TermsRoute
+  '/app/forecast': typeof AppForecastRoute
   '/app/projects': typeof AppProjectsRoute
+  '/app/review': typeof AppReviewRoute
+  '/app/salary': typeof AppSalaryRoute
   '/app/settings': typeof AppSettingsRoute
   '/app/today': typeof AppTodayRoute
+  '/app/tools': typeof AppToolsRoute
   '/i/$token': typeof ITokenRoute
   '/app': typeof AppIndexRoute
   '/app/clients/$clientId': typeof AppClientsClientIdRoute
@@ -132,10 +172,15 @@ export interface FileRoutesById {
   '/app': typeof AppRouteWithChildren
   '/auth': typeof AuthRoute
   '/privacy': typeof PrivacyRoute
+  '/reset-password': typeof ResetPasswordRoute
   '/terms': typeof TermsRoute
+  '/app/forecast': typeof AppForecastRoute
   '/app/projects': typeof AppProjectsRoute
+  '/app/review': typeof AppReviewRoute
+  '/app/salary': typeof AppSalaryRoute
   '/app/settings': typeof AppSettingsRoute
   '/app/today': typeof AppTodayRoute
+  '/app/tools': typeof AppToolsRoute
   '/i/$token': typeof ITokenRoute
   '/app/': typeof AppIndexRoute
   '/app/clients/$clientId': typeof AppClientsClientIdRoute
@@ -150,10 +195,15 @@ export interface FileRouteTypes {
     | '/app'
     | '/auth'
     | '/privacy'
+    | '/reset-password'
     | '/terms'
+    | '/app/forecast'
     | '/app/projects'
+    | '/app/review'
+    | '/app/salary'
     | '/app/settings'
     | '/app/today'
+    | '/app/tools'
     | '/i/$token'
     | '/app/'
     | '/app/clients/$clientId'
@@ -165,10 +215,15 @@ export interface FileRouteTypes {
     | '/'
     | '/auth'
     | '/privacy'
+    | '/reset-password'
     | '/terms'
+    | '/app/forecast'
     | '/app/projects'
+    | '/app/review'
+    | '/app/salary'
     | '/app/settings'
     | '/app/today'
+    | '/app/tools'
     | '/i/$token'
     | '/app'
     | '/app/clients/$clientId'
@@ -181,10 +236,15 @@ export interface FileRouteTypes {
     | '/app'
     | '/auth'
     | '/privacy'
+    | '/reset-password'
     | '/terms'
+    | '/app/forecast'
     | '/app/projects'
+    | '/app/review'
+    | '/app/salary'
     | '/app/settings'
     | '/app/today'
+    | '/app/tools'
     | '/i/$token'
     | '/app/'
     | '/app/clients/$clientId'
@@ -198,6 +258,7 @@ export interface RootRouteChildren {
   AppRoute: typeof AppRouteWithChildren
   AuthRoute: typeof AuthRoute
   PrivacyRoute: typeof PrivacyRoute
+  ResetPasswordRoute: typeof ResetPasswordRoute
   TermsRoute: typeof TermsRoute
   ITokenRoute: typeof ITokenRoute
 }
@@ -232,6 +293,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PrivacyRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/reset-password': {
+      id: '/reset-password'
+      path: '/reset-password'
+      fullPath: '/reset-password'
+      preLoaderRoute: typeof ResetPasswordRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/terms': {
       id: '/terms'
       path: '/terms'
@@ -246,11 +314,32 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppIndexRouteImport
       parentRoute: typeof AppRoute
     }
+    '/app/forecast': {
+      id: '/app/forecast'
+      path: '/forecast'
+      fullPath: '/app/forecast'
+      preLoaderRoute: typeof AppForecastRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/app/projects': {
       id: '/app/projects'
       path: '/projects'
       fullPath: '/app/projects'
       preLoaderRoute: typeof AppProjectsRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/app/review': {
+      id: '/app/review'
+      path: '/review'
+      fullPath: '/app/review'
+      preLoaderRoute: typeof AppReviewRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/app/salary': {
+      id: '/app/salary'
+      path: '/salary'
+      fullPath: '/app/salary'
+      preLoaderRoute: typeof AppSalaryRouteImport
       parentRoute: typeof AppRoute
     }
     '/app/settings': {
@@ -265,6 +354,13 @@ declare module '@tanstack/react-router' {
       path: '/today'
       fullPath: '/app/today'
       preLoaderRoute: typeof AppTodayRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/app/tools': {
+      id: '/app/tools'
+      path: '/tools'
+      fullPath: '/app/tools'
+      preLoaderRoute: typeof AppToolsRouteImport
       parentRoute: typeof AppRoute
     }
     '/i/$token': {
@@ -306,9 +402,13 @@ declare module '@tanstack/react-router' {
 }
 
 interface AppRouteChildren {
+  AppForecastRoute: typeof AppForecastRoute
   AppProjectsRoute: typeof AppProjectsRoute
+  AppReviewRoute: typeof AppReviewRoute
+  AppSalaryRoute: typeof AppSalaryRoute
   AppSettingsRoute: typeof AppSettingsRoute
   AppTodayRoute: typeof AppTodayRoute
+  AppToolsRoute: typeof AppToolsRoute
   AppIndexRoute: typeof AppIndexRoute
   AppClientsClientIdRoute: typeof AppClientsClientIdRoute
   AppInvoicesInvoiceIdRoute: typeof AppInvoicesInvoiceIdRoute
@@ -317,9 +417,13 @@ interface AppRouteChildren {
 }
 
 const AppRouteChildren: AppRouteChildren = {
+  AppForecastRoute: AppForecastRoute,
   AppProjectsRoute: AppProjectsRoute,
+  AppReviewRoute: AppReviewRoute,
+  AppSalaryRoute: AppSalaryRoute,
   AppSettingsRoute: AppSettingsRoute,
   AppTodayRoute: AppTodayRoute,
+  AppToolsRoute: AppToolsRoute,
   AppIndexRoute: AppIndexRoute,
   AppClientsClientIdRoute: AppClientsClientIdRoute,
   AppInvoicesInvoiceIdRoute: AppInvoicesInvoiceIdRoute,
@@ -334,6 +438,7 @@ const rootRouteChildren: RootRouteChildren = {
   AppRoute: AppRouteWithChildren,
   AuthRoute: AuthRoute,
   PrivacyRoute: PrivacyRoute,
+  ResetPasswordRoute: ResetPasswordRoute,
   TermsRoute: TermsRoute,
   ITokenRoute: ITokenRoute,
 }
