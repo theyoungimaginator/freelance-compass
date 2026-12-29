@@ -50,9 +50,10 @@ export function AppShell({ children }: { children: ReactNode }) {
   const primary = items.slice(0, 4);
 
   const signOut = async () => {
-    await getSupabase()?.auth.signOut();
+    await qc.cancelQueries();
     qc.clear();
-    void navigate({ to: "/" });
+    await getSupabase()?.auth.signOut();
+    void navigate({ to: "/", replace: true });
   };
 
   const account = (
