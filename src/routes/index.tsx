@@ -263,14 +263,14 @@ function LandingPage() {
                   </div>
                 ) : (
                   <div className="overflow-x-auto rounded-lg border bg-card">
-                    <table className="w-full min-w-[34rem] text-left">
+                    <table className="w-full text-left">
                       <thead className="border-b text-xs text-muted-foreground">
                         <tr>
-                          <th scope="col" className="w-10 px-3 py-2 font-medium">#</th>
+                          <th scope="col" className="w-9 px-3 py-2 font-medium">#</th>
                           <th scope="col" className="px-3 py-2 font-medium">Client</th>
                           <th scope="col" className="px-3 py-2 text-right font-medium">Score</th>
                           <th scope="col" className="px-3 py-2 font-medium">Tier</th>
-                          <th scope="col" className="px-3 py-2 text-right font-medium">Suggested tax</th>
+                          <th scope="col" className="hidden px-3 py-2 text-right font-medium sm:table-cell">Suggested tax</th>
                           <th scope="col" className="w-10 px-3 py-2 font-medium"><span className="sr-only">Remove</span></th>
                         </tr>
                       </thead>
@@ -280,7 +280,7 @@ function LandingPage() {
                             <td className="num px-3 py-2 text-muted-foreground">{idx + 1}</td>
                             <td className="px-3 py-2">
                               <span className="font-medium">{v.entry.name}</span>
-                              <span className="ml-2 text-xs text-muted-foreground">
+                              <span className="block whitespace-nowrap text-xs text-muted-foreground sm:ml-2 sm:inline">
                                 {[
                                   v.entry.hourlyRate !== null ? `$${v.entry.hourlyRate}/h` : null,
                                   v.entry.avgDaysLate !== null ? `${v.entry.avgDaysLate}d late` : null,
@@ -296,7 +296,7 @@ function LandingPage() {
                             <td className="px-3 py-2">
                               <TierBadge tier={v.tier} />
                             </td>
-                            <td className="num px-3 py-2 text-right text-xs text-muted-foreground">
+                            <td className="num hidden px-3 py-2 text-right text-xs text-muted-foreground sm:table-cell">
                               {v.multiplier !== null && v.multiplier > 1 ? `${v.multiplier.toFixed(2)}×` : "1.00×"}
                             </td>
                             <td className="px-3 py-2 text-right">
@@ -327,16 +327,16 @@ function LandingPage() {
               </div>
             ) : (
             <div className="overflow-x-auto rounded-lg border bg-card">
-              <table className="w-full min-w-[40rem] text-left">
+              <table className="w-full text-left">
                 <thead className="border-b text-xs text-muted-foreground">
                   <tr>
-                    <th scope="col" className="w-10 px-3 py-2 font-medium">#</th>
+                    <th scope="col" className="w-9 px-3 py-2 font-medium">#</th>
                     <th scope="col" className="px-3 py-2 font-medium">Client</th>
                     <th scope="col" className="px-3 py-2 text-right font-medium">Score</th>
                     <th scope="col" className="px-3 py-2 font-medium">Tier</th>
-                    <th scope="col" className="px-3 py-2 text-right font-medium">Real rate</th>
-                    <th scope="col" className="px-3 py-2 text-right font-medium">Owed</th>
-                    <th scope="col" className="px-3 py-2 text-right font-medium">Suggested tax</th>
+                    <th scope="col" className="hidden px-3 py-2 text-right font-medium md:table-cell">Real rate</th>
+                    <th scope="col" className="hidden px-3 py-2 text-right font-medium sm:table-cell">Owed</th>
+                    <th scope="col" className="hidden px-3 py-2 text-right font-medium md:table-cell">Suggested tax</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y">
@@ -346,7 +346,7 @@ function LandingPage() {
                       <td className="px-3 py-2">
                         <span className="font-medium">{v.client.name}</span>
                         {v.used < 7 && v.score !== null ? (
-                          <span className="ml-2 text-xs text-muted-foreground">{v.used} of 7 factors</span>
+                          <span className="block whitespace-nowrap text-xs text-muted-foreground sm:ml-2 sm:inline">{v.used} of 7 factors</span>
                         ) : null}
                       </td>
                       <td className="num px-3 py-2 text-right text-base font-medium">
@@ -355,13 +355,13 @@ function LandingPage() {
                       <td className="px-3 py-2">
                         <TierBadge tier={v.tier} />
                       </td>
-                      <td className={v.realRate !== null && v.realRate < target ? "num px-3 py-2 text-right text-destructive" : "num px-3 py-2 text-right"}>
+                      <td className={v.realRate !== null && v.realRate < target ? "num hidden px-3 py-2 text-right text-destructive md:table-cell" : "num hidden px-3 py-2 text-right md:table-cell"}>
                         {v.realRate === null ? <span className="text-muted-foreground">—</span> : `${money(v.realRate)}/h`}
                       </td>
-                      <td className={v.overdue > 0 ? "num px-3 py-2 text-right text-destructive" : "num px-3 py-2 text-right"}>
+                      <td className={v.overdue > 0 ? "num hidden px-3 py-2 text-right text-destructive sm:table-cell" : "num hidden px-3 py-2 text-right sm:table-cell"}>
                         {v.owed > 0 ? money(v.owed) : <span className="text-muted-foreground">—</span>}
                       </td>
-                      <td className="num px-3 py-2 text-right text-xs text-muted-foreground">
+                      <td className="num hidden px-3 py-2 text-right text-xs text-muted-foreground md:table-cell">
                         {v.multiplier !== null && v.multiplier > 1 ? `${v.multiplier.toFixed(2)}×` : "1.00×"}
                       </td>
                     </tr>
