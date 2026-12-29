@@ -1,7 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { parseISO } from "date-fns";
 import { ChevronDown, Hourglass, Play, Plus, Square, Trash2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { AdvisorCallout } from "@/components/advisor-callout";
 import { Bar, EmptyState, NothingYet, Page, Panel, WorkspaceGate } from "@/components/bits";
@@ -14,8 +13,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { useInsights } from "@/hooks/use-insights";
 import { averageDaysLateForInvoices } from "@/lib/advisors";
-import { day, hours, isoDate, money, plural } from "@/lib/format";
-import { addWorkdays, type ProjectView } from "@/lib/metrics";
+import { day, hours, isoDate, plural } from "@/lib/format";
+import { updateLocalExt, useLocalExt, type ProjectExpense } from "@/lib/local-ext";
+import { effectiveTaskDueDate, type ProjectView, type WaitPeriodRange } from "@/lib/metrics";
+import { formatMinor, toMinor } from "@/lib/money";
 import { useDb } from "@/lib/store";
 import type { WorkspaceData } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -30,41 +31,6 @@ export const Route = createFileRoute("/app/projects")({
 });
 
 const ORDER = { active: 0, waiting: 1, done: 2 } as const;
-
-// ---------------------------------------------------------------------------
-// localStorage fallbacks for schema items not yet present in live Supabase:
-// - Per-project expenses (`expenses` table)
-// - Optional task dependency map (`tasks.depends_on_task_id` column)
-// ---------------------------------------------------------------------------
-const EXPENSES_STORAGE_KEY = "clientrank.projects.expenses_fallback.v1";
-const TASK_DEPS_STORAGE_KEY = "clientrank.projects.task_deps_fallback.v1";
-
-interface ProjectExpenseFallback {
-  id: string;
-  project_id: string;
-  label: string;
-  amount: number;
-  incurred_on: string;
-}
-
-function readLocalJson<T>(key: string, fallback: T): T {
-  try {
-    if (typeof window === "undefined") return fallback;
-    const raw = window.localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function writeLocalJson<T>(key: string, value: T): void {
-  try {
-    if (typeof window === "undefined") return;
-    window.localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // Ignore storage quota issues.
-  }
-}
 
 function Projects({ data }: { data: WorkspaceData }) {
   const { projects } = useInsights(data);
@@ -126,7 +92,9 @@ function statusText(pv: ProjectView): string {
 
 function ProjectDetail({ data, pv }: { data: WorkspaceData; pv: ProjectView }) {
   const db = useDb();
-  const { ranked } = useInsights(data);
+  const { ranked, now } = useInsights(data);
+  const ext = useLocalExt(data.workspace.id);
+  const currency = (data.workspace.currency || "USD").toUpperCase();
   const p = pv.project;
   const tasks = data.tasks.filter((t) => t.project_id === p.id).sort((a, z) => a.position - z.position);
   const entries = data.time_entries
@@ -144,62 +112,130 @@ function ProjectDetail({ data, pv }: { data: WorkspaceData; pv: ProjectView }) {
   const [manualNote, setManualNote] = useState("");
   const [manualBillable, setManualBillable] = useState(true);
 
-  const [allExpenses, setAllExpenses] = useState<ProjectExpenseFallback[]>([]);
   const [expLabel, setExpLabel] = useState("");
   const [expAmount, setExpAmount] = useState("");
-  const [depsMap, setDepsMap] = useState<Record<string, string>>({});
 
-  useEffect(() => {
-    setAllExpenses(readLocalJson<ProjectExpenseFallback[]>(EXPENSES_STORAGE_KEY, []));
-    setDepsMap(readLocalJson<Record<string, string>>(TASK_DEPS_STORAGE_KEY, {}));
-  }, []);
+  const mergedProjectMeta = useMemo(() => {
+    const map: Record<string, { completed_at?: string | null; depends_on_project_id?: string | null }> = {
+      ...ext.projectMeta,
+    };
+    for (const proj of data.projects) {
+      const existing = map[proj.id] ?? {};
+      map[proj.id] = {
+        ...existing,
+        completed_at: existing.completed_at !== undefined ? existing.completed_at : (proj.completed_at ?? null),
+        depends_on_project_id:
+          existing.depends_on_project_id !== undefined
+            ? existing.depends_on_project_id
+            : (proj.depends_on_project_id ?? null),
+      };
+    }
+    return map;
+  }, [ext.projectMeta, data.projects]);
 
-  const projectExpenses = allExpenses.filter((e) => e.project_id === p.id);
-  const totalExpenses = projectExpenses.reduce((sum, e) => sum + e.amount, 0);
+  const mergedTaskDeps = useMemo(() => {
+    const map: Record<string, string | null> = { ...ext.taskDeps };
+    for (const task of data.tasks) {
+      if (map[task.id] === undefined && task.depends_on_task_id !== undefined) {
+        map[task.id] = task.depends_on_task_id ?? null;
+      }
+    }
+    return map;
+  }, [ext.taskDeps, data.tasks]);
+
+  const waitsByProject = useMemo(() => {
+    const map = new Map<string, WaitPeriodRange[]>();
+    for (const w of data.waiting_periods) {
+      const list = map.get(w.project_id);
+      if (list) list.push(w);
+      else map.set(w.project_id, [w]);
+    }
+    return map;
+  }, [data.waiting_periods]);
+
+  const projectExpenses = ext.projectExpenses.filter((e) => e.project_id === p.id);
+  const totalExpensesMinor = projectExpenses.reduce((sum, e) => sum + e.amount_cents, 0);
   const over = p.used_revisions > p.included_revisions;
+  const completedAt = mergedProjectMeta[p.id]?.completed_at ?? "";
+  const projectDepId = mergedProjectMeta[p.id]?.depends_on_project_id ?? null;
+
+  const wouldCreateProjectCycle = (candidateParentId: string): boolean => {
+    const seen = new Set<string>();
+    let cur: string | null | undefined = candidateParentId;
+    while (cur && !seen.has(cur)) {
+      if (cur === p.id) return true;
+      seen.add(cur);
+      cur = mergedProjectMeta[cur]?.depends_on_project_id ?? null;
+    }
+    return false;
+  };
+
+  const wouldCreateTaskCycle = (taskId: string, candidateParentId: string): boolean => {
+    const seen = new Set<string>();
+    let cur: string | null | undefined = candidateParentId;
+    while (cur && !seen.has(cur)) {
+      if (cur === taskId) return true;
+      seen.add(cur);
+      cur = mergedTaskDeps[cur] ?? null;
+    }
+    return false;
+  };
+
+  const availableUpstreamProjects = data.projects.filter(
+    (other) => other.id !== p.id && !wouldCreateProjectCycle(other.id),
+  );
 
   const saveExpense = (e: React.FormEvent) => {
     e.preventDefault();
     const label = expLabel.trim();
     const amount = Number(expAmount);
     if (!label || !Number.isFinite(amount) || amount <= 0) return;
-    const next: ProjectExpenseFallback[] = [
-      ...allExpenses,
-      {
-        id: `exp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        project_id: p.id,
-        label: label.slice(0, 120),
-        amount: Math.round(amount * 100) / 100,
-        incurred_on: isoDate(new Date()),
-      },
-    ];
-    setAllExpenses(next);
-    writeLocalJson(EXPENSES_STORAGE_KEY, next);
+    const nextExpense: ProjectExpense = {
+      id: `exp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      project_id: p.id,
+      description: label.slice(0, 120),
+      amount_cents: toMinor(amount, currency),
+      currency,
+      incurred_on: isoDate(new Date()),
+    };
+    updateLocalExt(data.workspace.id, (prev) => ({
+      ...prev,
+      projectExpenses: [...prev.projectExpenses, nextExpense],
+    }));
     setExpLabel("");
     setExpAmount("");
   };
 
   const removeExpense = (id: string) => {
-    const next = allExpenses.filter((e) => e.id !== id);
-    setAllExpenses(next);
-    writeLocalJson(EXPENSES_STORAGE_KEY, next);
+    updateLocalExt(data.workspace.id, (prev) => ({
+      ...prev,
+      projectExpenses: prev.projectExpenses.filter((e) => e.id !== id),
+    }));
+  };
+
+  const setProjectDependency = (dependsOnId: string) => {
+    const nextDep = !dependsOnId || dependsOnId === "__none__" ? null : dependsOnId;
+    if (nextDep && wouldCreateProjectCycle(nextDep)) return;
+    updateLocalExt(data.workspace.id, (prev) => ({
+      ...prev,
+      projectMeta: {
+        ...prev.projectMeta,
+        [p.id]: { ...(prev.projectMeta[p.id] ?? {}), depends_on_project_id: nextDep },
+      },
+    }));
+    db.update("projects", p.id, { depends_on_project_id: nextDep });
   };
 
   const setTaskDependency = (taskId: string, dependsOnId: string) => {
-    const next = { ...depsMap };
-    if (!dependsOnId || dependsOnId === "__none__") delete next[taskId];
-    else next[taskId] = dependsOnId;
-    setDepsMap(next);
-    writeLocalJson(TASK_DEPS_STORAGE_KEY, next);
-  };
-
-  // Compute transitive dependency shift for waiting-on-client cascade indicator.
-  const hasWaitingAncestor = (taskId: string, seen = new Set<string>()): boolean => {
-    const parentId = depsMap[taskId];
-    if (!parentId || seen.has(parentId)) return false;
-    seen.add(parentId);
-    if (pv.waitingDays > 0) return true;
-    return hasWaitingAncestor(parentId, seen);
+    const nextDep = !dependsOnId || dependsOnId === "__none__" ? null : dependsOnId;
+    if (nextDep && wouldCreateTaskCycle(taskId, nextDep)) return;
+    updateLocalExt(data.workspace.id, (prev) => {
+      const nextDeps = { ...prev.taskDeps };
+      if (nextDep) nextDeps[taskId] = nextDep;
+      else delete nextDeps[taskId];
+      return { ...prev, taskDeps: nextDeps };
+    });
+    db.update("tasks", taskId, { depends_on_task_id: nextDep });
   };
 
   const toggleWaiting = () => {
@@ -296,9 +332,23 @@ function ProjectDetail({ data, pv }: { data: WorkspaceData; pv: ProjectView }) {
                 onClick={() => {
                   if (p.status === "done") {
                     db.update("projects", p.id, { status: "active", completed_at: null });
+                    updateLocalExt(data.workspace.id, (prev) => ({
+                      ...prev,
+                      projectMeta: {
+                        ...prev.projectMeta,
+                        [p.id]: { ...(prev.projectMeta[p.id] ?? {}), completed_at: null },
+                      },
+                    }));
                   } else {
-                    // Note: in live Supabase, completed_at requires the optional column migration.
-                    db.update("projects", p.id, { status: "done", completed_at: isoDate(new Date()) });
+                    const todayIso = isoDate(new Date());
+                    db.update("projects", p.id, { status: "done", completed_at: todayIso });
+                    updateLocalExt(data.workspace.id, (prev) => ({
+                      ...prev,
+                      projectMeta: {
+                        ...prev.projectMeta,
+                        [p.id]: { ...(prev.projectMeta[p.id] ?? {}), completed_at: todayIso },
+                      },
+                    }));
                   }
                 }}
               >
@@ -312,17 +362,44 @@ function ProjectDetail({ data, pv }: { data: WorkspaceData; pv: ProjectView }) {
               <Input
                 id={`completed-${p.id}`}
                 type="date"
-                value={p.completed_at ?? ""}
+                value={completedAt}
                 onChange={(e) => {
                   const val = e.target.value || null;
                   db.update("projects", p.id, {
                     completed_at: val,
                     ...(val ? { status: "done" as const } : {}),
                   });
+                  updateLocalExt(data.workspace.id, (prev) => ({
+                    ...prev,
+                    projectMeta: {
+                      ...prev.projectMeta,
+                      [p.id]: { ...(prev.projectMeta[p.id] ?? {}), completed_at: val },
+                    },
+                  }));
                 }}
                 className="h-8 w-40 text-xs"
               />
             </div>
+            {data.projects.length > 1 ? (
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <Label htmlFor={`proj-dep-${p.id}`} className="text-xs text-muted-foreground">
+                  Depends on project
+                </Label>
+                <Select value={projectDepId ?? "__none__"} onValueChange={setProjectDependency}>
+                  <SelectTrigger id={`proj-dep-${p.id}`} className="h-8 w-full max-w-[14rem] text-xs">
+                    <SelectValue placeholder="None" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__none__">None</SelectItem>
+                    {availableUpstreamProjects.map((other) => (
+                      <SelectItem key={other.id} value={other.id}>
+                        {other.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            ) : null}
           </div>
 
           <div>
@@ -389,26 +466,24 @@ function ProjectDetail({ data, pv }: { data: WorkspaceData; pv: ProjectView }) {
             </form>
           </div>
 
-          {/* Per-project expenses (localStorage fallback until expenses table exists in Supabase) */}
+          {/* Per-project expenses synced via local-ext.ts (feeds Profit factor in metrics.ts) */}
           <div className="border-t pt-3">
             <div className="flex items-baseline justify-between gap-2">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Project expenses</h3>
-              <span className="num text-xs text-muted-foreground">
-                {money(totalExpenses)} · local fallback
-              </span>
+              <span className="num text-xs text-muted-foreground">{formatMinor(totalExpensesMinor, currency)}</span>
             </div>
             {projectExpenses.length > 0 ? (
               <ul className="mt-1.5 divide-y text-xs">
                 {projectExpenses.map((exp) => (
                   <li key={exp.id} className="flex items-center justify-between gap-2 py-1">
-                    <span className="min-w-0 truncate">{exp.label}</span>
+                    <span className="min-w-0 truncate">{exp.description}</span>
                     <span className="flex shrink-0 items-center gap-2">
-                      <span className="num">{money(exp.amount)}</span>
+                      <span className="num">{formatMinor(exp.amount_cents, exp.currency || currency)}</span>
                       <Button
                         type="button"
                         variant="ghost"
                         size="icon-xs"
-                        aria-label={`Remove ${exp.label}`}
+                        aria-label={`Remove ${exp.description}`}
                         onClick={() => removeExpense(exp.id)}
                       >
                         <Trash2 className="size-3" />
@@ -433,7 +508,7 @@ function ProjectDetail({ data, pv }: { data: WorkspaceData; pv: ProjectView }) {
                 type="number"
                 min={0.01}
                 step={0.01}
-                placeholder="$"
+                placeholder="Amount"
                 value={expAmount}
                 onChange={(e) => setExpAmount(e.target.value)}
                 className="h-8 num text-xs"
@@ -459,10 +534,12 @@ function ProjectDetail({ data, pv }: { data: WorkspaceData; pv: ProjectView }) {
             ) : (
               <ul className="mt-1 divide-y">
                 {tasks.map((t) => {
-                  const parentId = depsMap[t.id];
-                  const parent = parentId ? tasks.find((x) => x.id === parentId) : undefined;
-                  const cascaded = Boolean(parent && hasWaitingAncestor(t.id) && t.due_date && !t.done);
-                  const shiftedDue = cascaded && t.due_date ? isoDate(addWorkdays(parseISO(t.due_date), pv.waitingDays)) : null;
+                  const parentId = mergedTaskDeps[t.id] ?? null;
+                  const effectiveDue = effectiveTaskDueDate(t, waitsByProject, data.tasks, mergedProjectMeta, now, mergedTaskDeps);
+                  const cascaded = Boolean(t.due_date && effectiveDue && effectiveDue !== t.due_date && !t.done);
+                  const availableUpstreamTasks = tasks.filter(
+                    (other) => other.id !== t.id && !wouldCreateTaskCycle(t.id, other.id),
+                  );
 
                   return (
                     <li key={t.id} className="space-y-1 py-2">
@@ -473,33 +550,32 @@ function ProjectDetail({ data, pv }: { data: WorkspaceData; pv: ProjectView }) {
                         </label>
                         <span className="num text-xs text-muted-foreground">
                           {hours(t.estimate_hours)}
-                          {t.due_date && !t.done ? ` · ${day(shiftedDue ?? t.due_date)}` : ""}
+                          {t.due_date && !t.done ? ` · ${day(effectiveDue ?? t.due_date)}` : ""}
                         </span>
                       </div>
-                      {tasks.length > 1 ? (
+                      {tasks.length > 1 || cascaded ? (
                         <div className="flex flex-wrap items-center gap-2 pl-6 text-xs text-muted-foreground">
-                          <span>Depends on:</span>
-                          <Select
-                            value={parentId ?? "__none__"}
-                            onValueChange={(v) => setTaskDependency(t.id, v)}
-                          >
-                            <SelectTrigger className="h-6 w-auto min-w-[8rem] max-w-[14rem] text-xs">
-                              <SelectValue placeholder="None" />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="__none__">None</SelectItem>
-                              {tasks
-                                .filter((other) => other.id !== t.id)
-                                .map((other) => (
-                                  <SelectItem key={other.id} value={other.id}>
-                                    {other.title}
-                                  </SelectItem>
-                                ))}
-                            </SelectContent>
-                          </Select>
-                          {cascaded && shiftedDue ? (
+                          {tasks.length > 1 ? (
+                            <>
+                              <span>Depends on:</span>
+                              <Select value={parentId ?? "__none__"} onValueChange={(v) => setTaskDependency(t.id, v)}>
+                                <SelectTrigger className="h-6 w-auto min-w-[8rem] max-w-[14rem] text-xs">
+                                  <SelectValue placeholder="None" />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="__none__">None</SelectItem>
+                                  {availableUpstreamTasks.map((other) => (
+                                    <SelectItem key={other.id} value={other.id}>
+                                      {other.title}
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            </>
+                          ) : null}
+                          {cascaded && effectiveDue ? (
                             <span className="text-warn">
-                              Cascaded +{plural(pv.waitingDays, "workday")} (from {day(t.due_date)} → {day(shiftedDue)})
+                              Cascaded deadline (from {day(t.due_date)} → {day(effectiveDue)})
                             </span>
                           ) : null}
                         </div>

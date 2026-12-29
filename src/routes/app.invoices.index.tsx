@@ -3,7 +3,6 @@ import { addDays } from "date-fns";
 import { Download, Lock, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { EmptyState, InvoiceStatus, NothingYet, Page, Panel, WorkspaceGate } from "@/components/bits";
-import { MicButton } from "@/components/mic-button";
 import { Button } from "@/components/ui/button";
 import { useInsights } from "@/hooks/use-insights";
 import { day, isoDate } from "@/lib/format";
@@ -66,7 +65,7 @@ function Invoices({ data }: { data: WorkspaceData }) {
       items,
       paidAmounts,
     });
-    toast.success(`Downloaded ${filename}`, { description: "Open in your browser and choose Print → Save as PDF." });
+    toast.success(`Downloaded ${filename}`);
   };
 
   return (
@@ -84,9 +83,7 @@ function Invoices({ data }: { data: WorkspaceData }) {
       {data.clients.length === 0 ? (
         <NothingYet data={data} what="invoices" />
       ) : (
-        <div className="space-y-4">
-          <MicButton />
-          <Panel>
+        <Panel>
             {sorted.length === 0 ? (
               <EmptyState title="No invoices yet" body="Create your first invoice. Each one gets a public link you can send to the client." />
             ) : (
@@ -141,7 +138,6 @@ function Invoices({ data }: { data: WorkspaceData }) {
               </div>
             )}
           </Panel>
-        </div>
       )}
     </Page>
   );

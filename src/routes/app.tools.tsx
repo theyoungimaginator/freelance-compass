@@ -1,7 +1,18 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { addDays, parseISO, startOfWeek } from "date-fns";
-import { AlertTriangle, Check, Copy, FileWarning, Lock, Plus, Trash2, Upload } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  Check,
+  Copy,
+  ExternalLink,
+  FileWarning,
+  Lock,
+  Plus,
+  RefreshCw,
+  Trash2,
+  Upload,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { EmptyState, Page, Panel, Stat, TierBadge, WorkspaceGate } from "@/components/bits";
 import { Button } from "@/components/ui/button";
@@ -12,6 +23,16 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { setToolsFlag, useToolsFlag } from "@/lib/flags";
 import { day, hours, isoDate, money, money2 } from "@/lib/format";
+import {
+  approvePublicCaseStudy,
+  getPrivateBurnout,
+  getPublicCaseStudy,
+  savePrivateBurnout,
+  savePublicCaseStudy,
+  updateLocalExt,
+  useLocalExt,
+  type BurnoutEntry,
+} from "@/lib/local-ext";
 import { computeInsights, rankClients, weightsFrom } from "@/lib/metrics";
 import { useDb } from "@/lib/store";
 import {
@@ -21,6 +42,7 @@ import {
   buildWeeklyWorkloadFromData,
   canPublishCaseStudy,
   draftPriceRiseNotice,
+  extractContractFileText,
   findCheapestRoute,
   paymentFeesFromRows,
   planIncomeGoal,
@@ -29,6 +51,7 @@ import {
   recordClientApproval,
   requestClientApproval,
   simulatePriceRise,
+  stripPrivateText,
   summarizePaymentFees,
   unpublishCaseStudy,
   type CaseStudyDraft,
@@ -118,8 +141,8 @@ function ToolsWorkspace({ data }: { data: WorkspaceData }) {
   );
 
   return (
-    <Tabs defaultValue="fees" className="space-y-4">
-      <div className="overflow-x-auto pb-1">
+    <Tabs defaultValue="fees" className="min-w-0 space-y-4">
+      <div className="max-w-full overflow-x-auto pb-1">
         <TabsList className="inline-flex h-auto min-w-max flex-nowrap gap-1 p-1">
           <TabsTrigger value="fees" className="text-xs sm:text-sm">
             Fee leaks
@@ -997,7 +1020,7 @@ function PriceRiseTool({
           aside={<CopyButton text={draft} label="Copy notice" />}
         >
           <div className="space-y-2 p-3">
-            <pre className="whitespace-pre-wrap rounded-md border bg-muted/40 p-3 font-sans text-sm leading-relaxed">
+            <pre className="whitespace-pre-wrap bg-muted/40 px-3 py-2.5 font-sans text-sm leading-relaxed">
               {draft}
             </pre>
             <p className="text-xs text-muted-foreground">
@@ -1170,7 +1193,7 @@ function VacationTool({
                   </div>
                   <CopyButton text={`${n.subject}\n\n${n.body}`} label="Copy notice" />
                 </div>
-                <pre className="whitespace-pre-wrap rounded-md border bg-muted/40 p-3 font-sans text-sm leading-relaxed">
+                <pre className="whitespace-pre-wrap bg-muted/40 px-3 py-2.5 font-sans text-sm leading-relaxed">
                   {n.body}
                 </pre>
               </div>
@@ -1220,6 +1243,7 @@ function ContractReaderTool({ data }: { data: WorkspaceData }) {
   const db = useDb();
   const [text, setText] = useState("");
   const [title, setTitle] = useState("Client contract");
+  const [extracting, setExtracting] = useState(false);
   const [uploadNote, setUploadNote] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
@@ -1230,54 +1254,19 @@ function ContractReaderTool({ data }: { data: WorkspaceData }) {
     setUploadNote(null);
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 2_000_000) {
-      setUploadError(
-        "File is too large for browser preview (limit 2 MB). Paste the text directly below.",
-      );
-      return;
-    }
-    const lower = file.name.toLowerCase();
     setTitle(file.name);
-
-    if (lower.endsWith(".txt") || lower.endsWith(".md") || lower.endsWith(".csv")) {
-      const content = await file.text();
-      setText(content);
-      setUploadNote(`Loaded plain text from ${file.name}.`);
-      return;
-    }
-
-    if (lower.endsWith(".pdf") || lower.endsWith(".docx")) {
-      // Safe plain-text fallback: never run eval or unsafe parsers in the browser.
-      const raw = await file.text();
-      const printable = Array.from(raw, (ch) => {
-        const code = ch.charCodeAt(0);
-        return code === 9 || code === 10 || code === 13 || (code >= 32 && code <= 126) ? ch : " ";
-      })
-        .join("")
-        .replace(/\s{3,}/g, "\n")
-        .trim();
-      const isZipHeader =
-        raw.charCodeAt(0) === 0x50 &&
-        raw.charCodeAt(1) === 0x4b &&
-        raw.charCodeAt(2) === 0x03 &&
-        raw.charCodeAt(3) === 0x04;
-      const looksBinary = printable.length < 40 || isZipHeader || raw.startsWith("%PDF");
-      if (looksBinary) {
-        setUploadError(
-          `Direct ${lower.endsWith(".pdf") ? "PDF" : "DOCX"} binary extraction is not enabled in the browser yet. Please copy and paste the contract text below (or upload a .txt export).`,
-        );
+    setExtracting(true);
+    try {
+      const res = await extractContractFileText(file);
+      if (res.error) {
+        setUploadError(res.error);
       } else {
-        setText(printable);
-        setUploadNote(
-          `Extracted readable text fallback from ${file.name}. Double-check formatting against the original.`,
-        );
+        setText(res.text);
+        if (res.note) setUploadNote(res.note);
       }
-      return;
+    } finally {
+      setExtracting(false);
     }
-
-    setUploadError(
-      "Unsupported file type. Upload a .txt, .md, .pdf, or .docx file, or paste text directly.",
-    );
   };
 
   const saveReview = () => {
@@ -1324,12 +1313,13 @@ function ContractReaderTool({ data }: { data: WorkspaceData }) {
               <Input id="contract-title" value={title} onChange={(e) => setTitle(e.target.value)} />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="contract-file">Upload (.txt, .md, .pdf, .docx)</Label>
+              <Label htmlFor="contract-file">Upload (.txt, .md, .csv, .pdf, .docx · max 5 MB)</Label>
               <div className="flex items-center gap-2">
                 <Input
                   id="contract-file"
                   type="file"
                   accept=".txt,.md,.csv,.pdf,.docx"
+                  disabled={extracting}
                   onChange={(e) => void handleFile(e)}
                 />
                 <Upload className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -1337,6 +1327,11 @@ function ContractReaderTool({ data }: { data: WorkspaceData }) {
             </div>
           </div>
 
+          {extracting ? (
+            <p className="text-xs text-muted-foreground" aria-live="polite">
+              Extracting contract text in your browser…
+            </p>
+          ) : null}
           {uploadNote ? <p className="text-xs text-muted-foreground">{uploadNote}</p> : null}
           {uploadError ? (
             <p role="alert" className="text-xs text-destructive">
@@ -1392,8 +1387,8 @@ function ContractReaderTool({ data }: { data: WorkspaceData }) {
                       {flag.quote}
                     </blockquote>
                     <p className="text-sm">{flag.explanation}</p>
-                    <div className="flex flex-wrap items-start justify-between gap-2 rounded-md border bg-muted/40 p-2.5 text-xs">
-                      <div>
+                    <div className="flex flex-wrap items-start justify-between gap-2 bg-muted/40 px-3 py-2 text-xs">
+                      <div className="min-w-0 flex-1">
                         <span className="font-medium text-foreground">Suggested wording: </span>
                         {flag.suggestedWording}
                       </div>
@@ -1460,24 +1455,98 @@ function ContractReaderTool({ data }: { data: WorkspaceData }) {
 // 6. Burnout Meter (SPEC 3k)
 // ---------------------------------------------------------------------------
 
+function parseBurnoutOverride(
+  entry: BurnoutEntry | undefined,
+): { hours: string; late: string; headaches: string } | null {
+  if (!entry) return null;
+  try {
+    const parsed = JSON.parse(entry.note) as {
+      hours?: unknown;
+      late?: unknown;
+      headaches?: unknown;
+    };
+    if (parsed && typeof parsed === "object") {
+      return {
+        hours: String(Number(parsed.hours ?? entry.extraHours) || 0),
+        late: String(Number(parsed.late ?? (entry.lateOrWeekend ? 1 : 0)) || 0),
+        headaches: String(Number(parsed.headaches ?? 0) || 0),
+      };
+    }
+  } catch {
+    // Fall through to legacy/plain BurnoutEntry shape.
+  }
+  return {
+    hours: String(entry.extraHours || 0),
+    late: String(entry.lateOrWeekend ? 1 : 0),
+    headaches: "0",
+  };
+}
+
 function BurnoutTool({ data, now }: { data: WorkspaceData; now: Date }) {
+  const privateUserId = data.member.user_id ?? data.member.id;
   const { current, prior } = useMemo(() => buildWeeklyWorkloadFromData(data, now), [data, now]);
+  const weekStart = current.weekStart || isoDate(startOfWeek(now, { weekStartsOn: 1 }));
+  const overrideId = `override-${weekStart}`;
+
   const [overrideHours, setOverrideHours] = useState(String(current.hours));
   const [overrideLate, setOverrideLate] = useState(String(current.weekendOrLateCount));
   const [overrideHeadaches, setOverrideHeadaches] = useState(String(current.headacheCount));
+  const [hasPrivateOverride, setHasPrivateOverride] = useState(false);
+
+  useEffect(() => {
+    const entries = getPrivateBurnout(privateUserId);
+    const saved = parseBurnoutOverride(entries.find((e) => e.id === overrideId));
+    if (saved) {
+      setOverrideHours(saved.hours);
+      setOverrideLate(saved.late);
+      setOverrideHeadaches(saved.headaches);
+      setHasPrivateOverride(true);
+    } else {
+      setOverrideHours(String(current.hours));
+      setOverrideLate(String(current.weekendOrLateCount));
+      setOverrideHeadaches(String(current.headacheCount));
+      setHasPrivateOverride(false);
+    }
+  }, [privateUserId, overrideId, current.hours, current.weekendOrLateCount, current.headacheCount]);
+
+  const persistPrivateCheckIn = (nextHours: string, nextLate: string, nextHeadaches: string) => {
+    const h = Math.max(0, Number(nextHours) || 0);
+    const l = Math.max(0, Number(nextLate) || 0);
+    const hd = Math.max(0, Number(nextHeadaches) || 0);
+    const existing = getPrivateBurnout(privateUserId).filter((e) => e.id !== overrideId);
+    const entry: BurnoutEntry = {
+      id: overrideId,
+      occurred_on: weekStart,
+      lateOrWeekend: l > 0,
+      extraHours: h,
+      note: JSON.stringify({ hours: h, late: l, headaches: hd }),
+    };
+    savePrivateBurnout(privateUserId, [...existing, entry]);
+    setHasPrivateOverride(true);
+  };
+
+  const resetToTracked = () => {
+    const existing = getPrivateBurnout(privateUserId).filter((e) => e.id !== overrideId);
+    savePrivateBurnout(privateUserId, existing);
+    setOverrideHours(String(current.hours));
+    setOverrideLate(String(current.weekendOrLateCount));
+    setOverrideHeadaches(String(current.headacheCount));
+    setHasPrivateOverride(false);
+    toast.success("Reset to your tracked weekly workload");
+  };
 
   const assessment = useMemo(
     () =>
       assessBurnout(
         {
-          weekStart: current.weekStart || isoDate(startOfWeek(now, { weekStartsOn: 1 })),
+          weekStart,
           hours: Number(overrideHours) || 0,
           weekendOrLateCount: Number(overrideLate) || 0,
           headacheCount: Number(overrideHeadaches) || 0,
         },
         prior,
       ),
-    [current.weekStart, now, overrideHours, overrideLate, overrideHeadaches, prior],
+    [weekStart, overrideHours, overrideLate, overrideHeadaches, prior],
   );
 
   return (
@@ -1488,7 +1557,7 @@ function BurnoutTool({ data, now }: { data: WorkspaceData; now: Date }) {
           <strong className="font-semibold">
             Private to you — never visible to agency admins.
           </strong>{" "}
-          {assessment.disclaimer}
+          {assessment.disclaimer} Stored only in your browser for your account.
         </div>
       </div>
 
@@ -1530,7 +1599,11 @@ function BurnoutTool({ data, now }: { data: WorkspaceData; now: Date }) {
                 min={0}
                 step="0.5"
                 value={overrideHours}
-                onChange={(e) => setOverrideHours(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setOverrideHours(val);
+                  persistPrivateCheckIn(val, overrideLate, overrideHeadaches);
+                }}
               />
             </div>
             <div className="space-y-1">
@@ -1540,7 +1613,11 @@ function BurnoutTool({ data, now }: { data: WorkspaceData; now: Date }) {
                 type="number"
                 min={0}
                 value={overrideLate}
-                onChange={(e) => setOverrideLate(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setOverrideLate(val);
+                  persistPrivateCheckIn(overrideHours, val, overrideHeadaches);
+                }}
               />
             </div>
             <div className="space-y-1">
@@ -1550,10 +1627,23 @@ function BurnoutTool({ data, now }: { data: WorkspaceData; now: Date }) {
                 type="number"
                 min={0}
                 value={overrideHeadaches}
-                onChange={(e) => setOverrideHeadaches(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setOverrideHeadaches(val);
+                  persistPrivateCheckIn(overrideHours, overrideLate, val);
+                }}
               />
             </div>
           </div>
+
+          {hasPrivateOverride ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+              <span>Private weekly check-in saved to your browser only.</span>
+              <Button type="button" variant="outline" size="sm" onClick={resetToTracked}>
+                Reset to tracked hours
+              </Button>
+            </div>
+          ) : null}
 
           <div className="border-t pt-3">
             <h3 className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
@@ -1583,6 +1673,7 @@ function CaseStudyTool({
   insights: ReturnType<typeof computeInsights>;
 }) {
   const db = useDb();
+  const ext = useLocalExt(data.workspace.id);
   const projects = data.projects;
   const [selectedProjectId, setSelectedProjectId] = useState(
     projects.find((p) => p.status === "done")?.id ?? projects[0]?.id ?? "",
@@ -1598,6 +1689,120 @@ function CaseStudyTool({
     ? data.clients.find((c) => c.id === selectedProject.client_id)
     : undefined;
   const selectedPv = insights.projects.find((p) => p.project.id === selectedProjectId);
+
+  const toSanitizedSnapshot = useCallback(
+    (studyId: string, token: string, studyDraft: CaseStudyDraft, status: "draft" | "approved" | "published") => ({
+      id: studyId,
+      share_token: token,
+      title: studyDraft.title,
+      client_name: studyDraft.clientDisplayName,
+      project_name: selectedProject?.name
+        ? stripPrivateText(selectedProject.name).cleaned || studyDraft.title
+        : studyDraft.title,
+      summary: studyDraft.timelineLabel,
+      challenge: studyDraft.challenge,
+      approach: studyDraft.approach,
+      outcome: studyDraft.outcome,
+      deliverables: studyDraft.deliverables,
+      status,
+      approved_at: studyDraft.approvedAt,
+      approved_by: null,
+      updated_at: new Date().toISOString(),
+    }),
+    [selectedProject?.name],
+  );
+
+  const syncFromPublicApproval = useCallback(
+    (notify = false) => {
+      if (!draft?.approvalToken) return;
+      const pub = getPublicCaseStudy(draft.approvalToken);
+      if (pub?.approved_at && !draft.approvedAt) {
+        const res = recordClientApproval(draft, draft.approvalToken, pub.approved_at);
+        if (res.ok) {
+          const next =
+            pub.status === "published"
+              ? { ...res.study, approvalStatus: "published" as const, publishedAt: pub.updated_at }
+              : res.study;
+          setDraft(next);
+          if (savedStudyId) {
+            db.update("case_studies", savedStudyId, { status: next.approvalStatus });
+          }
+          if (notify) toast.success("Client approval synced — ready to publish");
+        }
+      } else if (notify) {
+        toast.info("Client has not approved via the link yet.");
+      }
+    },
+    [db, draft, savedStudyId],
+  );
+
+  // Restore the latest saved case study draft when returning from /cs/$token
+  useEffect(() => {
+    if (draft || data.case_studies.length === 0) return;
+    const latest = data.case_studies[data.case_studies.length - 1];
+    if (!latest) return;
+    try {
+      const parsed = JSON.parse(String(latest["body"] ?? "{}")) as {
+        shareToken?: string;
+        clientDisplayName?: string;
+        timelineLabel?: string;
+        challenge?: string;
+        approach?: string;
+        deliverables?: string[];
+        outcome?: string;
+      };
+      const meta = ext.caseStudyMeta[latest.id];
+      const token = meta?.share_token ?? parsed.shareToken ?? null;
+      const pub = token ? getPublicCaseStudy(token) : null;
+      const rawStatus = String(latest["status"] ?? "draft");
+      const approvalStatus: CaseStudyDraft["approvalStatus"] = pub?.approved_at
+        ? pub.status === "published"
+          ? "published"
+          : "approved"
+        : rawStatus === "published" ||
+            rawStatus === "approved" ||
+            rawStatus === "awaiting_approval" ||
+            rawStatus === "unpublished"
+          ? rawStatus
+          : "draft";
+      setDraft({
+        title: String(latest["title"] ?? pub?.title ?? "Case Study"),
+        clientDisplayName: parsed.clientDisplayName ?? pub?.client_name ?? "Client",
+        timelineLabel: parsed.timelineLabel ?? pub?.summary ?? "Completed project",
+        challenge: parsed.challenge ?? pub?.challenge ?? "",
+        approach: parsed.approach ?? pub?.approach ?? "",
+        deliverables: Array.isArray(parsed.deliverables)
+          ? parsed.deliverables
+          : (pub?.deliverables ?? []),
+        outcome: parsed.outcome ?? pub?.outcome ?? "",
+        strippedFields: [],
+        approvalStatus,
+        approvalToken: token,
+        approvedAt: pub?.approved_at ?? meta?.approved_at ?? null,
+        publishedAt: approvalStatus === "published" ? (pub?.updated_at ?? null) : null,
+      });
+      setSavedStudyId(latest.id);
+    } catch {
+      // Ignore malformed stored case study body.
+    }
+  }, [data.case_studies, draft, ext.caseStudyMeta]);
+
+  useEffect(() => {
+    if (!draft?.approvalToken) return;
+    syncFromPublicApproval(false);
+    const onFocus = () => syncFromPublicApproval(false);
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key === null || ev.key.includes(draft.approvalToken!)) {
+        syncFromPublicApproval(false);
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [draft?.approvalToken, syncFromPublicApproval]);
 
   const generateDraft = () => {
     if (!selectedProject) return;
@@ -1650,6 +1855,7 @@ function CaseStudyTool({
       title: next.title,
       status: next.approvalStatus,
       body: JSON.stringify({
+        shareToken: token,
         clientDisplayName: next.clientDisplayName,
         timelineLabel: next.timelineLabel,
         challenge: next.challenge,
@@ -1658,15 +1864,31 @@ function CaseStudyTool({
         outcome: next.outcome,
       }),
     });
+    const snapshot = toSanitizedSnapshot(inserted.id, token, next, "draft");
+    savePublicCaseStudy(token, snapshot);
+    updateLocalExt(data.workspace.id, (prev) => ({
+      ...prev,
+      caseStudyMeta: {
+        ...prev.caseStudyMeta,
+        [inserted.id]: {
+          share_token: token,
+          approved_at: null,
+          approved_by: null,
+          public_snapshot: snapshot,
+        },
+      },
+    }));
     setSavedStudyId(inserted.id);
-    toast.success("Approval link token generated");
+    toast.success("Client approval link ready");
   };
 
   const handleSimulateApproval = () => {
     if (!draft?.approvalToken) return;
-    const res = recordClientApproval(draft, draft.approvalToken, new Date().toISOString());
+    const nowIso = new Date().toISOString();
+    const res = recordClientApproval(draft, draft.approvalToken, nowIso);
     if (res.ok) {
       setDraft(res.study);
+      approvePublicCaseStudy(draft.approvalToken, "Client");
       if (savedStudyId)
         db.update("case_studies", savedStudyId, { status: res.study.approvalStatus });
       toast.success("Client approval recorded — ready to publish");
@@ -1680,6 +1902,16 @@ function CaseStudyTool({
     const res = publishCaseStudy(draft, new Date().toISOString());
     if (res.ok) {
       setDraft(res.study);
+      if (res.study.approvalToken) {
+        const existing = getPublicCaseStudy(res.study.approvalToken);
+        if (existing) {
+          savePublicCaseStudy(res.study.approvalToken, {
+            ...existing,
+            status: "published",
+            updated_at: new Date().toISOString(),
+          });
+        }
+      }
       if (savedStudyId)
         db.update("case_studies", savedStudyId, { status: res.study.approvalStatus });
       toast.success("Case study published");
@@ -1692,9 +1924,26 @@ function CaseStudyTool({
     if (!draft) return;
     const next = unpublishCaseStudy(draft);
     setDraft(next);
+    if (next.approvalToken) {
+      const existing = getPublicCaseStudy(next.approvalToken);
+      if (existing) {
+        savePublicCaseStudy(next.approvalToken, {
+          ...existing,
+          status: existing.approved_at ? "approved" : "draft",
+          updated_at: new Date().toISOString(),
+        });
+      }
+    }
     if (savedStudyId) db.update("case_studies", savedStudyId, { status: next.approvalStatus });
     toast.success("Case study unpublished");
   };
+
+  const approvalUrl =
+    draft?.approvalToken && typeof window !== "undefined"
+      ? `${window.location.origin}/cs/${draft.approvalToken}`
+      : draft?.approvalToken
+        ? `/cs/${draft.approvalToken}`
+        : "";
 
   if (projects.length === 0) {
     return (
@@ -1773,49 +2022,47 @@ function CaseStudyTool({
             </span>
           }
         >
-          <div className="space-y-3 p-3">
-            {draft.strippedFields.length > 0 ? (
-              <p className="rounded-md border bg-secondary px-3 py-2 text-xs text-muted-foreground">
-                <strong className="text-foreground">Stripped from public view:</strong>{" "}
-                {draft.strippedFields.join(", ")}.
-              </p>
-            ) : null}
+          {draft.strippedFields.length > 0 ? (
+            <p className="border-b bg-secondary/60 px-3 py-2 text-xs text-muted-foreground">
+              <strong className="text-foreground">Stripped from public view:</strong>{" "}
+              {draft.strippedFields.join(", ")}.
+            </p>
+          ) : null}
 
-            <div className="space-y-2 rounded-md border p-4">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <h3 className="text-lg font-semibold">{draft.title}</h3>
-                <span className="text-xs text-muted-foreground">
-                  {draft.clientDisplayName} · {draft.timelineLabel}
-                </span>
-              </div>
-              <div>
-                <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                  Challenge
-                </p>
-                <p className="text-sm">{draft.challenge}</p>
-              </div>
-              <div>
-                <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                  Approach
-                </p>
-                <p className="text-sm">{draft.approach}</p>
-              </div>
-              <div>
-                <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                  Deliverables
-                </p>
-                <ul className="list-disc pl-5 text-sm">
-                  {draft.deliverables.map((d, i) => (
-                    <li key={`${d}-${i}`}>{d}</li>
-                  ))}
-                </ul>
-              </div>
-              <div>
-                <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                  Outcome
-                </p>
-                <p className="text-sm">{draft.outcome}</p>
-              </div>
+          <div className="space-y-3 p-3">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h3 className="text-lg font-semibold">{draft.title}</h3>
+              <span className="text-xs text-muted-foreground">
+                {draft.clientDisplayName} · {draft.timelineLabel}
+              </span>
+            </div>
+            <div>
+              <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                Challenge
+              </p>
+              <p className="text-sm">{draft.challenge}</p>
+            </div>
+            <div>
+              <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                Approach
+              </p>
+              <p className="text-sm">{draft.approach}</p>
+            </div>
+            <div>
+              <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                Deliverables
+              </p>
+              <ul className="list-disc pl-5 text-sm">
+                {draft.deliverables.map((d, i) => (
+                  <li key={`${d}-${i}`}>{d}</li>
+                ))}
+              </ul>
+            </div>
+            <div>
+              <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                Outcome
+              </p>
+              <p className="text-sm">{draft.outcome}</p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 border-t pt-3">
@@ -1824,12 +2071,25 @@ function CaseStudyTool({
                   Request client approval link
                 </Button>
               ) : null}
+              {draft.approvalToken ? (
+                <>
+                  <Button variant="outline" size="sm" asChild>
+                    <Link to="/cs/$token" params={{ token: draft.approvalToken }}>
+                      <ExternalLink className="size-3.5" /> Open approval link
+                    </Link>
+                  </Button>
+                  <CopyButton text={approvalUrl} label="Copy approval link" />
+                </>
+              ) : null}
               {draft.approvalStatus === "awaiting_approval" ? (
                 <>
-                  <CopyButton
-                    text={`Approval preview token: ${draft.approvalToken}`}
-                    label="Copy approval token"
-                  />
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => syncFromPublicApproval(true)}
+                  >
+                    <RefreshCw className="size-3.5" /> Check approval
+                  </Button>
                   <Button variant="outline" size="sm" onClick={handleSimulateApproval}>
                     Mark client approved
                   </Button>
@@ -1865,7 +2125,7 @@ function CaseStudyTool({
                 key={cs.id}
                 className="flex items-center justify-between gap-2 px-3 py-2 text-sm"
               >
-                <div>
+                <div className="min-w-0 truncate">
                   <span className="font-medium">{String(cs["title"] ?? "Case study")}</span>{" "}
                   <span className="text-xs uppercase text-muted-foreground">
                     {String(cs["status"] ?? "draft")}

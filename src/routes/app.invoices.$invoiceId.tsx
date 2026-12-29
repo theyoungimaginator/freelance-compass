@@ -1,10 +1,9 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { ArrowLeft, Copy, Download, ExternalLink, Lock, Mail, Plus, RotateCcw, Trash2 } from "lucide-react";
+import { ArrowLeft, Ban, Copy, Download, ExternalLink, Lock, Mail, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { EmptyState, InvoiceStatus, Page, Panel, WorkspaceGate } from "@/components/bits";
 import { CommitInput, toNumber } from "@/components/commit-input";
-import { MicButton } from "@/components/mic-button";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -139,12 +138,33 @@ function InvoiceEditor({
     toast.success("Marked as paid — reminders stopped");
   };
 
+  const voidInvoiceOnly = () => {
+    if (inv.status !== "sent" || totals.paidMinor > 0) {
+      toast.error("Cannot void this invoice", {
+        description: totals.paidMinor > 0 ? "Invoices with recorded payments cannot be voided." : "Only unpaid sent invoices can be voided.",
+      });
+      return;
+    }
+    const voidNote = [inv.notes?.trim(), `Voided on ${isoDate(new Date())}.`].filter(Boolean).join("\n");
+    db.update("invoices", inv.id, { status: "void", notes: voidNote });
+    toast.success(`Voided ${inv.number}`);
+  };
+
   const voidAndReissue = () => {
+    if (inv.status !== "sent" || totals.paidMinor > 0) {
+      toast.error("Cannot void and reissue", {
+        description: totals.paidMinor > 0 ? "Invoices with recorded payments cannot be voided." : "Only unpaid sent invoices can be voided and reissued.",
+      });
+      return;
+    }
     try {
       const plan = planVoidAndReissue(
         inv,
         items,
         data.invoices.map((i) => i.number),
+        new Date(),
+        undefined,
+        totals.paidMinor,
       );
       db.update("invoices", plan.voidInvoiceId, plan.voidChanges);
       const created = db.insert("invoices", plan.newInvoice);
@@ -173,7 +193,7 @@ function InvoiceEditor({
       items,
       paidAmounts,
     });
-    toast.success(`Downloaded ${filename}`, { description: "Open in your browser and choose Print → Save as PDF." });
+    toast.success(`Downloaded ${filename}`);
   };
 
   const updateLadder = (next: ReminderStep[]) => {
@@ -221,25 +241,48 @@ function InvoiceEditor({
               <Button size="sm" onClick={recordPayment}>
                 Record payment of {fmt(totals.dueMinor)}
               </Button>
-              <AlertDialog>
-                <AlertDialogTrigger asChild>
-                  <Button size="sm" variant="outline">
-                    <RotateCcw /> Void & reissue
-                  </Button>
-                </AlertDialogTrigger>
-                <AlertDialogContent>
-                  <AlertDialogHeader>
-                    <AlertDialogTitle>Void {inv.number} and reissue?</AlertDialogTitle>
-                    <AlertDialogDescription>
-                      Sent invoices are locked for record accuracy. This marks {inv.number} as void and creates a new editable draft with the next sequential invoice number.
-                    </AlertDialogDescription>
-                  </AlertDialogHeader>
-                  <AlertDialogFooter>
-                    <AlertDialogCancel>Cancel</AlertDialogCancel>
-                    <AlertDialogAction onClick={voidAndReissue}>Void & reissue</AlertDialogAction>
-                  </AlertDialogFooter>
-                </AlertDialogContent>
-              </AlertDialog>
+              {totals.paidMinor === 0 ? (
+                <>
+                  <AlertDialog>
+                    <AlertDialogTrigger asChild>
+                      <Button size="sm" variant="outline">
+                        <Ban /> Void invoice
+                      </Button>
+                    </AlertDialogTrigger>
+                    <AlertDialogContent>
+                      <AlertDialogHeader>
+                        <AlertDialogTitle>Void {inv.number}?</AlertDialogTitle>
+                        <AlertDialogDescription>
+                          This marks {inv.number} as void and stops all reminders. The invoice number stays reserved in your history.
+                        </AlertDialogDescription>
+                      </AlertDialogHeader>
+                      <AlertDialogFooter>
+                        <AlertDialogCancel>Cancel</AlertDialogCancel>
+                        <AlertDialogAction onClick={voidInvoiceOnly}>Void invoice</AlertDialogAction>
+                      </AlertDialogFooter>
+                    </AlertDialogContent>
+                  </AlertDialog>
+                  <AlertDialog>
+                    <AlertDialogTrigger asChild>
+                      <Button size="sm" variant="outline">
+                        <RotateCcw /> Void &amp; reissue
+                      </Button>
+                    </AlertDialogTrigger>
+                    <AlertDialogContent>
+                      <AlertDialogHeader>
+                        <AlertDialogTitle>Void {inv.number} and reissue?</AlertDialogTitle>
+                        <AlertDialogDescription>
+                          Sent invoices are locked for record accuracy. This marks {inv.number} as void and creates a new editable draft with the next sequential invoice number.
+                        </AlertDialogDescription>
+                      </AlertDialogHeader>
+                      <AlertDialogFooter>
+                        <AlertDialogCancel>Cancel</AlertDialogCancel>
+                        <AlertDialogAction onClick={voidAndReissue}>Void &amp; reissue</AlertDialogAction>
+                      </AlertDialogFooter>
+                    </AlertDialogContent>
+                  </AlertDialog>
+                </>
+              ) : null}
             </>
           ) : null}
           <Button size="sm" variant="outline" onClick={downloadPdf}>
@@ -265,12 +308,17 @@ function InvoiceEditor({
           <div role="status" className="flex items-center gap-2 rounded-lg border bg-secondary/50 px-3 py-2 text-xs text-muted-foreground">
             <Lock className="size-3.5 shrink-0" aria-hidden="true" />
             <span>
-              This sent invoice is locked from direct editing. Use <strong className="font-medium text-foreground">Void & reissue</strong> if you need to change amounts, dates, or line items.
+              {totals.paidMinor > 0 ? (
+                <>This sent invoice has recorded payments and is locked from direct editing or voiding.</>
+              ) : (
+                <>
+                  This sent invoice is locked from direct editing. Use <strong className="font-medium text-foreground">Void invoice</strong> or{" "}
+                  <strong className="font-medium text-foreground">Void &amp; reissue</strong> if you need to cancel or revise it.
+                </>
+              )}
             </span>
           </div>
         ) : null}
-
-        {inv.status === "draft" ? <MicButton /> : null}
 
         <Panel title="Details">
           <div className="grid gap-3 p-3 sm:grid-cols-2 lg:grid-cols-5">

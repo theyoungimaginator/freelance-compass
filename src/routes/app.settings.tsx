@@ -3,7 +3,7 @@ import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
 import { Download, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
-import { Page, Panel, Soon, WorkspaceGate } from "@/components/bits";
+import { Page, Panel, WorkspaceGate } from "@/components/bits";
 import { CommitInput, toNumber } from "@/components/commit-input";
 import { Button } from "@/components/ui/button";
 import {
@@ -17,8 +17,10 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { setToolsFlag, useToolsFlag } from "@/lib/flags";
+import { SUPPORTED_CURRENCIES } from "@/lib/money";
 import { PLANS } from "@/lib/plans";
 import { useDb } from "@/lib/store";
 import { getSupabase } from "@/lib/supabase";
@@ -64,6 +66,7 @@ function SettingsView({ data }: { data: WorkspaceData }) {
   const db = useDb();
   const [linkError, setLinkError] = useState<string | null>(null);
   const toolsEnabled = useToolsFlag();
+  const currency = (data.workspace.currency || "USD").toUpperCase();
   const currentPlan = PLANS.find((p) => p.key === data.workspace.plan) ?? PLANS[0];
 
   const exportJson = () => {
@@ -156,7 +159,28 @@ function SettingsView({ data }: { data: WorkspaceData }) {
             />
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor="settings-rate">Target hourly rate (USD)</Label>
+            <Label htmlFor="settings-currency">Default currency</Label>
+            <Select
+              value={currency}
+              onValueChange={(nextCurrency) => {
+                db.updateWorkspace({ currency: nextCurrency });
+                toast.success(`Default currency set to ${nextCurrency}`);
+              }}
+            >
+              <SelectTrigger id="settings-currency">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {SUPPORTED_CURRENCIES.map((code) => (
+                  <SelectItem key={code} value={code}>
+                    {code}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="settings-rate">Target hourly rate ({currency})</Label>
             <CommitInput
               id="settings-rate"
               type="number"
@@ -191,9 +215,9 @@ function SettingsView({ data }: { data: WorkspaceData }) {
         </div>
       </Panel>
 
-      <Panel title="Plan" aside={<Soon>Billing: placeholder</Soon>}>
-        <div className="flex flex-wrap items-center justify-between gap-3 p-3">
-          <div>
+      <Panel title="Plan" aside="Current workspace plan">
+        <div className="flex flex-wrap items-start justify-between gap-3 p-3">
+          <div className="space-y-1">
             <p className="font-medium">
               {currentPlan.name}{" "}
               <span className="num text-muted-foreground">
@@ -202,9 +226,13 @@ function SettingsView({ data }: { data: WorkspaceData }) {
             </p>
             <p className="text-xs text-muted-foreground">{currentPlan.blurb}</p>
           </div>
-          <Button variant="outline" size="sm" disabled>
-            Manage plan
-          </Button>
+          <ul className="flex flex-wrap gap-1.5 text-xs text-muted-foreground">
+            {currentPlan.features.map((feat) => (
+              <li key={feat} className="rounded border bg-secondary/50 px-2 py-0.5 text-foreground">
+                {feat}
+              </li>
+            ))}
+          </ul>
         </div>
       </Panel>
 

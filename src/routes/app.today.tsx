@@ -1,12 +1,27 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { Mail } from "lucide-react";
+import { Copy, ExternalLink, Mail } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { EmptyState, NothingYet, Page, Panel, Soon, Stat, TierBadge, Trend, WorkspaceGate } from "@/components/bits";
+import { EmptyState, NothingYet, Page, Panel, Stat, TierBadge, Trend, WorkspaceGate } from "@/components/bits";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 import { useInsights } from "@/hooks/use-insights";
 import { clientAction, invoiceAction, weakestFactor } from "@/lib/advice";
-import { day, money, plural } from "@/lib/format";
+import { day, plural } from "@/lib/format";
 import type { InvoiceView } from "@/lib/metrics";
+import { formatMajor, formatMinor } from "@/lib/money";
+import {
+  buildReminderSchedule,
+  DEFAULT_REMINDER_LADDER,
+  formatReminderForClipboard,
+  loadReminderLadder,
+  type ReminderStep,
+} from "@/lib/reminders";
+import { useDb } from "@/lib/store";
 import type { WorkspaceData } from "@/lib/types";
 
 export const Route = createFileRoute("/app/today")({
@@ -21,7 +36,15 @@ export const Route = createFileRoute("/app/today")({
 const sum = (ns: number[]) => ns.reduce((a, b) => a + b, 0);
 
 function Today({ data }: { data: WorkspaceData }) {
-  const { invoices, ranked } = useInsights(data);
+  const { invoices, ranked, now } = useInsights(data);
+  const currency = (data.workspace.currency || "USD").toUpperCase();
+  const [ladder, setLadder] = useState<ReminderStep[]>(() => DEFAULT_REMINDER_LADDER.map((s) => ({ ...s })));
+  const [draftTarget, setDraftTarget] = useState<InvoiceView | null>(null);
+
+  useEffect(() => {
+    setLadder(loadReminderLadder(data.workspace.id));
+  }, [data.workspace.id]);
+
   if (data.clients.length === 0) return <NothingYet data={data} what="clients" />;
 
   const overdue = invoices.filter((v) => v.overdueDays > 0).sort((a, z) => z.overdueDays - a.overdueDays);
@@ -33,19 +56,43 @@ function Today({ data }: { data: WorkspaceData }) {
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat label="Overdue" value={money(sum(overdue.map((v) => v.due)))} note={plural(overdue.length, "invoice")} tone={overdue.length ? "bad" : "good"} />
-        <Stat label="Due this week" value={money(sum(dueSoon.map((v) => v.due)))} note={plural(dueSoon.length, "invoice")} />
-        <Stat label="Owed in total" value={money(sum(invoices.map((v) => v.due)))} note="All sent, unpaid invoices" />
-        <Stat label="Scores dropping" value={String(dropped.length)} note="Down 5 or more in four weeks" tone={dropped.length ? "warn" : "good"} />
+        <Stat
+          label="Overdue"
+          value={formatMajor(sum(overdue.map((v) => v.due)), currency, { decimals: false })}
+          note={plural(overdue.length, "invoice")}
+          tone={overdue.length ? "bad" : "good"}
+        />
+        <Stat
+          label="Due this week"
+          value={formatMajor(sum(dueSoon.map((v) => v.due)), currency, { decimals: false })}
+          note={plural(dueSoon.length, "invoice")}
+        />
+        <Stat
+          label="Owed in total"
+          value={formatMajor(sum(invoices.map((v) => v.due)), currency, { decimals: false })}
+          note="All sent, unpaid invoices"
+        />
+        <Stat
+          label="Scores dropping"
+          value={String(dropped.length)}
+          note="Down 5 or more in four weeks"
+          tone={dropped.length ? "warn" : "good"}
+        />
       </div>
 
-      <Panel title="Money overdue" aside={<Soon>Email reminders: placeholder</Soon>}>
+      <Panel title="Money overdue">
         {overdue.length === 0 ? (
           <EmptyState title="Nothing overdue" body="Every sent invoice is still inside its payment terms." />
         ) : (
           <ul className="divide-y">
             {overdue.map((v) => (
-              <InvoiceRow key={v.invoice.id} view={v} meta={`${v.overdueDays} days overdue`} bad remind />
+              <InvoiceRow
+                key={v.invoice.id}
+                view={v}
+                meta={`${v.overdueDays} days overdue`}
+                bad
+                onRemind={() => setDraftTarget(v)}
+              />
             ))}
           </ul>
         )}
@@ -94,11 +141,29 @@ function Today({ data }: { data: WorkspaceData }) {
           </ul>
         )}
       </Panel>
+
+      <ReminderPreviewDialog
+        data={data}
+        view={draftTarget}
+        ladder={ladder}
+        now={now}
+        onClose={() => setDraftTarget(null)}
+      />
     </div>
   );
 }
 
-function InvoiceRow({ view, meta, bad, remind }: { view: InvoiceView; meta: string; bad?: boolean; remind?: boolean }) {
+function InvoiceRow({
+  view,
+  meta,
+  bad,
+  onRemind,
+}: {
+  view: InvoiceView;
+  meta: string;
+  bad?: boolean;
+  onRemind?: () => void;
+}) {
   return (
     <li className="grid gap-x-4 gap-y-1 px-3 py-2.5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] sm:items-center">
       <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-baseline gap-3">
@@ -110,21 +175,163 @@ function InvoiceRow({ view, meta, bad, remind }: { view: InvoiceView; meta: stri
             {view.invoice.number} · {meta}
           </span>
         </div>
-        <span className="num shrink-0 font-medium">{money(view.due)}</span>
+        <span className="num shrink-0 font-medium">{formatMinor(view.dueCents, view.currency, { decimals: false })}</span>
       </div>
       <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
         <p className="min-w-0">{invoiceAction(view)}</p>
-        {remind ? (
-          <Button
-            variant="outline"
-            size="xs"
-            className="shrink-0"
-            onClick={() => toast.info("Reminder emails are a placeholder", { description: "Sending email will be added later." })}
-          >
+        {onRemind ? (
+          <Button variant="outline" size="xs" className="shrink-0" onClick={onRemind}>
             <Mail /> Draft reminder
           </Button>
         ) : null}
       </div>
     </li>
+  );
+}
+
+function ReminderPreviewDialog({
+  data,
+  view,
+  ladder,
+  now,
+  onClose,
+}: {
+  data: WorkspaceData;
+  view: InvoiceView | null;
+  ladder: ReminderStep[];
+  now: Date;
+  onClose: () => void;
+}) {
+  const db = useDb();
+
+  const schedule = useMemo(() => {
+    if (!view) return null;
+    return buildReminderSchedule(
+      ladder,
+      { status: view.invoice.status, due_date: view.invoice.due_date, number: view.invoice.number },
+      {
+        clientName: view.client?.contact_name || view.client?.name || "there",
+        dueMinor: view.dueCents,
+        currency: view.currency,
+        fromName: data.workspace.name,
+        paymentLink: data.workspace.payment_link,
+      },
+      now,
+    );
+  }, [ladder, view, data.workspace.name, data.workspace.payment_link, now]);
+
+  const [stepId, setStepId] = useState<string>("");
+  const [subject, setSubject] = useState("");
+  const [body, setBody] = useState("");
+
+  useEffect(() => {
+    if (!schedule) return;
+    const initial = schedule.next ?? schedule.items.find((i) => i.step.enabled) ?? schedule.items[0];
+    if (initial) {
+      setStepId(initial.step.id);
+      setSubject(initial.subject);
+      setBody(initial.body);
+    }
+  }, [schedule]);
+
+  const handleStepChange = (nextId: string) => {
+    setStepId(nextId);
+    const picked = schedule?.items.find((i) => i.step.id === nextId);
+    if (picked) {
+      setSubject(picked.subject);
+      setBody(picked.body);
+    }
+  };
+
+  const copyEmail = async () => {
+    try {
+      await navigator.clipboard.writeText(formatReminderForClipboard({ subject, body }));
+      toast.success("Reminder email copied");
+    } catch {
+      toast.error("Could not copy email", { description: "Select and copy the message text manually." });
+    }
+  };
+
+  const logSent = () => {
+    if (!view) return;
+    db.insert("interactions", {
+      client_id: view.invoice.client_id,
+      kind: "email",
+      label: `Reminder sent for ${view.invoice.number}`,
+      severity: null,
+      occurred_at: new Date().toISOString(),
+      note: subject.trim() || null,
+    });
+    toast.success("Logged reminder sent");
+    onClose();
+  };
+
+  const recipientEmail = view?.client?.email?.trim() || "";
+  const mailtoHref = `mailto:${encodeURIComponent(recipientEmail)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+
+  return (
+    <Dialog open={Boolean(view)} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Reminder preview · {view?.invoice.number}</DialogTitle>
+          <DialogDescription>
+            Review and edit before sending. ClientRank never sends emails automatically.
+          </DialogDescription>
+        </DialogHeader>
+
+        {view && schedule ? (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+              <span>
+                {view.client?.name ?? "Client"} · {formatMinor(view.dueCents, view.currency)} due
+              </span>
+              <span>{recipientEmail ? `To: ${recipientEmail}` : "No client email on file"}</span>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="today-reminder-step">Reminder stage</Label>
+              <Select value={stepId} onValueChange={handleStepChange}>
+                <SelectTrigger id="today-reminder-step">
+                  <SelectValue placeholder="Choose a reminder stage" />
+                </SelectTrigger>
+                <SelectContent>
+                  {schedule.items.map((item) => (
+                    <SelectItem key={item.step.id} value={item.step.id}>
+                      {item.step.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="today-reminder-subject">Subject</Label>
+              <Input id="today-reminder-subject" value={subject} onChange={(e) => setSubject(e.target.value)} />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="today-reminder-body">Message</Label>
+              <Textarea id="today-reminder-body" rows={7} value={body} onChange={(e) => setBody(e.target.value)} />
+            </div>
+          </div>
+        ) : null}
+
+        <DialogFooter className="flex-wrap gap-2 sm:justify-between">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => void copyEmail()}>
+              <Copy /> Copy email
+            </Button>
+            <Button asChild type="button" variant="outline" size="sm">
+              <a href={mailtoHref}>
+                <ExternalLink /> Open mail app
+              </a>
+            </Button>
+          </div>
+          <Button type="button" size="sm" onClick={logSent}>
+            Log reminder sent
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

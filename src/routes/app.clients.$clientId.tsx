@@ -52,6 +52,7 @@ function ClientPage({ data }: { data: WorkspaceData }) {
   }
 
   const { client } = view;
+  const currency = (data.workspace.currency || "USD").toUpperCase();
   const cProjects = projects.filter((p) => p.project.client_id === client.id);
   const projectIds = new Set(cProjects.map((p) => p.project.id));
   const cInvoices = invoices
@@ -79,10 +80,13 @@ function ClientPage({ data }: { data: WorkspaceData }) {
       })),
     ...cInvoices
       .filter((v) => v.invoice.status !== "draft")
-      .map((v) => ({ at: v.invoice.issue_date, tag: "Invoice", bad: false, text: `${v.invoice.number} sent, ${money(v.total)}` })),
+      .map((v) => ({ at: v.invoice.issue_date, tag: "Invoice", bad: false, text: `${v.invoice.number} sent, ${money(v.total, v.currency)}` })),
     ...data.payments
       .filter((p) => cInvoices.some((v) => v.invoice.id === p.invoice_id))
-      .map((p) => ({ at: p.paid_at, tag: "Payment", bad: false, text: `${money(p.amount)} received` })),
+      .map((p) => {
+        const inv = cInvoices.find((v) => v.invoice.id === p.invoice_id);
+        return { at: p.paid_at, tag: "Payment", bad: false, text: `${money(p.amount, inv?.currency ?? currency)} received` };
+      }),
     ...data.change_requests
       .filter((c) => projectIds.has(c.project_id))
       .map((c) => ({ at: c.requested_at, tag: "Change", bad: c.status === "absorbed", text: `${c.title} (${c.status})` })),
@@ -119,12 +123,12 @@ function ClientPage({ data }: { data: WorkspaceData }) {
           </div>
           <Stat
             label="Real hourly rate"
-            value={view.realRate === null ? "—" : `${money(view.realRate)}/h`}
-            note={`Target ${money(data.workspace.target_hourly_rate)}/h`}
+            value={view.realRate === null ? "—" : `${money(view.realRate, currency)}/h`}
+            note={`Target ${money(data.workspace.target_hourly_rate, currency)}/h`}
             {...(view.realRate !== null && view.realRate < data.workspace.target_hourly_rate ? { tone: "bad" as const } : {})}
           />
-          <Stat label="Billed" value={money(view.revenue)} note={`${hours(view.hours)} tracked`} />
-          <Stat label="Owed" value={money(view.owed)} note={view.overdue > 0 ? `${money(view.overdue)} overdue` : "Nothing overdue"} {...(view.overdue > 0 ? { tone: "bad" as const } : {})} />
+          <Stat label="Billed" value={money(view.revenue, currency)} note={`${hours(view.hours)} tracked`} />
+          <Stat label="Owed" value={money(view.owed, currency)} note={view.overdue > 0 ? `${money(view.overdue, currency)} overdue` : "Nothing overdue"} {...(view.overdue > 0 ? { tone: "bad" as const } : {})} />
         </div>
 
         <div className="grid gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
@@ -270,14 +274,14 @@ function ClientPage({ data }: { data: WorkspaceData }) {
               <EmptyState title="No invoices yet" />
             ) : (
               <ul className="divide-y">
-                {cInvoices.map((v) => (
-                  <li key={v.invoice.id} className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-3 px-3 py-2">
-                    <Link to="/app/invoices/$invoiceId" params={{ invoiceId: v.invoice.id }} className="truncate hover:underline">
+                  {cInvoices.map((v) => (
+                  <li key={v.invoice.id} className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2 px-3 py-2 sm:gap-3">
+                    <Link to="/app/invoices/$invoiceId" params={{ invoiceId: v.invoice.id }} className="min-w-0 truncate hover:underline">
                       <span className="font-medium">{v.invoice.number}</span>
                       <span className="ml-2 text-xs text-muted-foreground">due {day(v.invoice.due_date)}</span>
                     </Link>
                     <InvoiceStatus view={v} />
-                    <span className="num w-20 text-right">{money(v.total)}</span>
+                    <span className="num text-right">{money(v.total, v.currency)}</span>
                   </li>
                 ))}
               </ul>
@@ -289,11 +293,11 @@ function ClientPage({ data }: { data: WorkspaceData }) {
             ) : (
               <ol className="divide-y">
                 {timeline.map((e, i) => (
-                  <li key={i} className="grid grid-cols-[5.5rem_minmax(0,1fr)] gap-3 px-3 py-1.5">
+                  <li key={i} className="grid grid-cols-[4.75rem_minmax(0,1fr)] gap-2 px-3 py-1.5 sm:grid-cols-[5.5rem_minmax(0,1fr)] sm:gap-3">
                     <span className="num text-xs text-muted-foreground" title={dayYear(e.at.slice(0, 10))}>
                       {day(e.at.slice(0, 10))}
                     </span>
-                    <span className="min-w-0">
+                    <span className="min-w-0 break-words">
                       <span className={e.bad ? "mr-2 text-xs font-medium text-destructive" : "mr-2 text-xs font-medium text-muted-foreground"}>{e.tag}</span>
                       {e.text}
                     </span>

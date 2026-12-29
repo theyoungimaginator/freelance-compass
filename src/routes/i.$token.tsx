@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { Download, Printer } from "lucide-react";
 import { toast } from "sonner";
-import { ErrorState, Soon } from "@/components/bits";
+import { ErrorState } from "@/components/bits";
 import { Logo } from "@/components/logo";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -126,7 +126,7 @@ function InvoiceSheet({ invoice }: { invoice: PublicInvoice }) {
       items,
       paidAmounts: [Number(invoice.paid)],
     });
-    toast.success(`Downloaded ${filename}`, { description: "Open in your browser and choose Print → Save as PDF." });
+    toast.success(`Downloaded ${filename}`);
   };
 
   return (
@@ -208,10 +208,7 @@ function InvoiceSheet({ invoice }: { invoice: PublicInvoice }) {
             </a>
           </Button>
         ) : (
-          <>
-            <Button disabled>Pay {fmt(totals.dueMinor)}</Button>
-            <Soon>Online payment: placeholder</Soon>
-          </>
+          <p className="text-xs text-muted-foreground">Ask the sender for payment details.</p>
         )}
         <Button variant="outline" onClick={downloadPdf}>
           <Download /> Download PDF

@@ -16,13 +16,28 @@ export const Route = createFileRoute("/terms")({
         </Button>
       </div>
       <h1 className="text-2xl font-semibold tracking-tight">Terms of Service</h1>
-      <p className="text-sm text-muted-foreground">
-        Placeholder terms for early development. Replace with lawyer-reviewed terms before public launch.
+      <p className="text-xs text-muted-foreground">
+        Summary of service terms. Have legal counsel review before commercial launch.
       </p>
-      <div className="space-y-2 text-sm">
-        <p>ClientRank provides scoring, project tracking, and invoicing tools for freelancers and small agencies.</p>
-        <p>Calculations and estimates are informational only and do not constitute legal, tax, or financial advice.</p>
-        <p>You retain full ownership of your workspace data and may export or delete your account at any time.</p>
+      <div className="space-y-4 text-sm">
+        <section className="space-y-1">
+          <h2 className="font-medium text-foreground">1. Service scope</h2>
+          <p className="text-muted-foreground">
+            ClientRank provides client scoring, project and time tracking, cashflow forecasting, and invoicing tools for solo freelancers and small agencies.
+          </p>
+        </section>
+        <section className="space-y-1">
+          <h2 className="font-medium text-foreground">2. Estimates &amp; disclaimers</h2>
+          <p className="text-muted-foreground">
+            Scores, deposit suggestions, salary calculations, and contract red-flag highlights are planning aids only and do not constitute legal, tax, or financial advice. ClientRank never holds client funds or moves money on your behalf.
+          </p>
+        </section>
+        <section className="space-y-1">
+          <h2 className="font-medium text-foreground">3. Your data</h2>
+          <p className="text-muted-foreground">
+            You retain full ownership of your workspace data. You may export your records (JSON and CSV) or permanently delete your account and owned workspaces at any time from Settings.
+          </p>
+        </section>
       </div>
     </div>
   ),

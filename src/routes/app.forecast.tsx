@@ -187,7 +187,7 @@ function Forecast({ data }: { data: WorkspaceData }) {
         <Panel
           title="Next 8 weeks"
           aside={
-            <span className="flex items-center gap-3">
+            <span className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[0.6875rem] sm:gap-x-3 sm:text-xs">
               <span className="flex items-center gap-1">
                 <span className="inline-block size-2 rounded-xs bg-primary" aria-hidden="true" />
                 Booked
@@ -501,7 +501,7 @@ function Forecast({ data }: { data: WorkspaceData }) {
         </div>
       </Panel>
 
-      <AddLeadDialog open={addOpen} onOpenChange={setAddOpen} stageProbs={stageProbs} onAdd={addLead} />
+      <AddLeadDialog open={addOpen} onOpenChange={setAddOpen} stageProbs={stageProbs} currency={currency} onAdd={addLead} />
     </div>
   );
 }
@@ -510,11 +510,13 @@ function AddLeadDialog({
   open,
   onOpenChange,
   stageProbs,
+  currency,
   onAdd,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   stageProbs: StageProbabilities;
+  currency: string;
   onAdd: (lead: Omit<Lead, "id" | "workspace_id">) => void;
 }) {
   const [name, setName] = useState("");
@@ -576,7 +578,7 @@ function AddLeadDialog({
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
-              <Label htmlFor="lead-value">Est. value</Label>
+              <Label htmlFor="lead-value">Est. value ({currency})</Label>
               <Input id="lead-value" type="number" min={0} value={estValue} onChange={(e) => setEstValue(e.target.value)} />
             </div>
             <div className="space-y-1.5">

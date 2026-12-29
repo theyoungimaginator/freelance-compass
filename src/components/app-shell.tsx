@@ -31,7 +31,7 @@ const NAV = [
   { to: "/app/invoices", label: "Invoices", icon: FileText },
   { to: "/app/forecast", label: "Forecast", icon: CalendarRange },
   { to: "/app/salary", label: "Salary", icon: Wallet },
-  { to: "/app/review", label: "Weekly review", icon: ClipboardCheck },
+  { to: "/app/review", label: "Review", icon: ClipboardCheck },
   { to: "/app/tools", label: "Tools", icon: Wrench },
   { to: "/app/settings", label: "Settings", icon: Settings },
 ] as const;
@@ -71,7 +71,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   );
 
   return (
-    <div className="min-h-screen md:grid md:grid-cols-[13rem_minmax(0,1fr)]">
+    <div className="min-h-screen overflow-x-clip md:grid md:grid-cols-[13rem_minmax(0,1fr)]">
       <aside className="sticky top-0 hidden h-screen flex-col border-r bg-sidebar md:flex">
         <Link to="/app/today" className="px-4 py-4">
           <Logo />
@@ -133,11 +133,11 @@ export function AppShell({ children }: { children: ReactNode }) {
             <Link
               key={n.to}
               to={n.to}
-              className="flex flex-col items-center gap-0.5 py-2 text-[0.6875rem] text-muted-foreground"
+              className="flex min-w-0 flex-col items-center gap-0.5 px-1 py-2 text-center text-[0.6875rem] text-muted-foreground"
               activeProps={{ className: "text-primary font-medium" }}
             >
-              <n.icon className="size-5" aria-hidden="true" />
-              {n.label}
+              <n.icon className="size-5 shrink-0" aria-hidden="true" />
+              <span className="max-w-full truncate">{n.label}</span>
             </Link>
           ))}
         </nav>

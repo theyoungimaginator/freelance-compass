@@ -16,13 +16,28 @@ export const Route = createFileRoute("/privacy")({
         </Button>
       </div>
       <h1 className="text-2xl font-semibold tracking-tight">Privacy Policy</h1>
-      <p className="text-sm text-muted-foreground">
-        Placeholder privacy policy for early development. Replace with lawyer-reviewed copy before public launch.
+      <p className="text-xs text-muted-foreground">
+        Summary of data handling and workspace privacy. Have legal counsel review before commercial launch.
       </p>
-      <div className="space-y-2 text-sm">
-        <p>Workspace data is isolated using Postgres row-level security keyed to workspace membership.</p>
-        <p>Clients never see internal scores, headache logs, or notes. Public invoice links expose only that single sent or paid invoice.</p>
-        <p>No tracking analytics are enabled without consent.</p>
+      <div className="space-y-4 text-sm">
+        <section className="space-y-1">
+          <h2 className="font-medium text-foreground">1. Workspace isolation</h2>
+          <p className="text-muted-foreground">
+            All workspace data is isolated using Postgres row-level security keyed to workspace membership. Only authenticated members of a workspace can read or write its rows.
+          </p>
+        </section>
+        <section className="space-y-1">
+          <h2 className="font-medium text-foreground">2. Client privacy &amp; public links</h2>
+          <p className="text-muted-foreground">
+            Clients never see internal scores, headache logs, hourly margins, or notes. Public invoice links expose only that single sent or paid invoice, and case study pages publish only after client approval with private figures stripped.
+          </p>
+        </section>
+        <section className="space-y-1">
+          <h2 className="font-medium text-foreground">3. Export, deletion &amp; analytics</h2>
+          <p className="text-muted-foreground">
+            No third-party tracking analytics are enabled without explicit consent. You may export all workspace data or delete your account permanently from Settings at any time.
+          </p>
+        </section>
       </div>
     </div>
   ),
