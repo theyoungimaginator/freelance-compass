@@ -12,6 +12,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { useInsights } from "@/hooks/use-insights";
+import { scaleStageProbabilities, type ForecastScenario } from "@/lib/action-queue";
 import {
   buildOutreachSuggestions,
   computeForecast,
@@ -32,7 +33,7 @@ import { cn } from "@/lib/utils";
 export const Route = createFileRoute("/app/forecast")({
   head: () => ({ meta: [{ title: "Forecast · ClientRank" }] }),
   component: () => (
-    <Page title="Forecast" description="Dry-spell radar: next 8 weeks of booked work, weighted leads, and warm outreach.">
+    <Page title="Forecast" description="Dry-spell radar: next 8 weeks of booked work, weighted pipeline estimates, and warm outreach.">
       <WorkspaceGate>{(data) => <Forecast data={data} />}</WorkspaceGate>
     </Page>
   ),
@@ -46,6 +47,21 @@ const STAGE_LABEL: Record<Lead["stage"], string> = {
   lost: "Lost",
 };
 
+const SCENARIO_META: Record<ForecastScenario, { label: string; description: string }> = {
+  conservative: {
+    label: "Conservative",
+    description: "Booked work only — 0% pipeline included.",
+  },
+  base: {
+    label: "Base",
+    description: "Booked work plus open leads at your stage probabilities (weighted estimate, never guaranteed revenue).",
+  },
+  optimistic: {
+    label: "Optimistic",
+    description: "Booked work plus open leads at +20 percentage points (capped at 100%, estimate only).",
+  },
+};
+
 function Forecast({ data }: { data: WorkspaceData }) {
   const db = useDb();
   const { now, projects, ranked } = useInsights(data);
@@ -53,6 +69,7 @@ function Forecast({ data }: { data: WorkspaceData }) {
   const currency = (data.workspace.currency || "USD").toUpperCase();
 
   const [stageProbs, setStageProbs] = useState<StageProbabilities>(() => ({ ...DEFAULT_STAGE_PROBABILITIES }));
+  const [scenario, setScenario] = useState<ForecastScenario>("base");
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [expandedDraft, setExpandedDraft] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
@@ -62,13 +79,18 @@ function Forecast({ data }: { data: WorkspaceData }) {
     setDrafts(loadOutreachDrafts(wsId));
   }, [wsId]);
 
+  const effectiveProbs = useMemo(
+    () => scaleStageProbabilities(stageProbs, scenario),
+    [stageProbs, scenario],
+  );
+
   const forecast = useMemo(
     () =>
       computeForecast(data, projects, now, {
-        stageProbabilities: stageProbs,
+        stageProbabilities: effectiveProbs,
         useStageProbabilities: true,
       }),
-    [data, projects, now, stageProbs],
+    [data, projects, now, effectiveProbs],
   );
 
   const suggestions = useMemo(() => buildOutreachSuggestions(data, ranked, now, 5), [data, ranked, now]);
@@ -128,6 +150,29 @@ function Forecast({ data }: { data: WorkspaceData }) {
 
   return (
     <div className="space-y-4">
+      {/* Scenario toggle */}
+      <div className="flex flex-col gap-2 rounded-lg border bg-card px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0">
+          <p className="text-xs font-medium text-foreground">Forecast scenario</p>
+          <p className="text-xs text-muted-foreground">{SCENARIO_META[scenario].description}</p>
+        </div>
+        <div className="flex shrink-0 flex-wrap gap-1.5" role="group" aria-label="Forecast scenario">
+          {(["conservative", "base", "optimistic"] as const).map((key) => (
+            <Button
+              key={key}
+              type="button"
+              size="sm"
+              variant={scenario === key ? "default" : "outline"}
+              aria-pressed={scenario === key}
+              onClick={() => setScenario(key)}
+              className="h-8 text-xs"
+            >
+              {SCENARIO_META[key].label}
+            </Button>
+          ))}
+        </div>
+      </div>
+
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat
           label="Booked (8 weeks)"
@@ -135,14 +180,18 @@ function Forecast({ data }: { data: WorkspaceData }) {
           note={formatMinor(forecast.totalBookedValueMinor, currency, { decimals: false })}
         />
         <Stat
-          label="Weighted pipeline"
-          value={hours(forecast.totalPipelineHours)}
-          note={formatMinor(forecast.totalPipelineValueMinor, currency, { decimals: false })}
+          label="Pipeline estimate"
+          value={scenario === "conservative" ? "0h" : hours(forecast.totalPipelineHours)}
+          note={
+            scenario === "conservative"
+              ? "Excluded (Conservative)"
+              : `${formatMinor(forecast.totalPipelineValueMinor, currency, { decimals: false })} · weighted, not guaranteed`
+          }
         />
         <Stat
           label="Low weeks (wk 3–8)"
           value={String(forecast.radarLowWeeks.length)}
-          note={`Under ${forecast.minCapacityPct}% of capacity`}
+          note={`Booked under ${forecast.minCapacityPct}% of capacity`}
           tone={forecast.drySpellWarning ? "warn" : "good"}
         />
         <Stat
@@ -171,7 +220,7 @@ function Forecast({ data }: { data: WorkspaceData }) {
           <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden="true" />
           <div className="min-w-0 flex-1">
             <p className="font-medium text-foreground">
-              Dry-spell warning: {plural(forecast.radarLowWeeks.length, "week")} ahead below {forecast.minCapacityPct}% capacity
+              Dry-spell warning: {plural(forecast.radarLowWeeks.length, "week")} ahead below {forecast.minCapacityPct}% booked capacity
             </p>
             <p className="text-xs text-muted-foreground">
               {forecast.radarLowWeeks.map((w) => `${w.label} (${day(w.start)}: ${hours(w.bookedHours)} booked)`).join(" · ")}
@@ -188,14 +237,19 @@ function Forecast({ data }: { data: WorkspaceData }) {
           title="Next 8 weeks"
           aside={
             <span className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[0.6875rem] sm:gap-x-3 sm:text-xs">
+              <span className="rounded border bg-secondary px-1.5 py-0.5 font-medium text-foreground">
+                {SCENARIO_META[scenario].label}
+              </span>
               <span className="flex items-center gap-1">
                 <span className="inline-block size-2 rounded-xs bg-primary" aria-hidden="true" />
                 Booked
               </span>
-              <span className="flex items-center gap-1">
-                <span className="inline-block size-2 rounded-xs bg-primary/35" aria-hidden="true" />
-                Weighted lead
-              </span>
+              {scenario !== "conservative" ? (
+                <span className="flex items-center gap-1">
+                  <span className="inline-block size-2 rounded-xs bg-primary/35" aria-hidden="true" />
+                  Weighted estimate (not guaranteed)
+                </span>
+              ) : null}
             </span>
           }
         >
@@ -235,14 +289,16 @@ function Forecast({ data }: { data: WorkspaceData }) {
                     <div className="flex items-baseline gap-3 text-xs">
                       <span className="num text-muted-foreground">
                         {hours(week.bookedHours)}
-                        {week.pipelineHours > 0 ? ` + ${hours(week.pipelineHours)}` : ""} / {hours(week.capacity)}
+                        {week.pipelineHours > 0 ? ` + ${hours(week.pipelineHours)} est.` : ""} / {hours(week.capacity)}
                       </span>
                       <span className="num font-medium">{formatMinor(week.totalValueMinor, currency, { decimals: false })}</span>
                     </div>
                   </div>
                   <div className="relative h-2.5 w-full overflow-hidden rounded-full bg-secondary">
                     <div className="absolute inset-y-0 left-0 bg-primary" style={{ width: `${bookedPct}%` }} />
-                    <div className="absolute inset-y-0 bg-primary/35" style={{ left: `${bookedPct}%`, width: `${pipePct}%` }} />
+                    {scenario !== "conservative" ? (
+                      <div className="absolute inset-y-0 bg-primary/35" style={{ left: `${bookedPct}%`, width: `${pipePct}%` }} />
+                    ) : null}
                     {week.capacity > 0 ? (
                       <div
                         className="absolute inset-y-0 w-px bg-foreground/50"
@@ -255,8 +311,8 @@ function Forecast({ data }: { data: WorkspaceData }) {
                   {week.items.length > 0 || week.leadItems.length > 0 ? (
                     <p className="text-xs text-muted-foreground">
                       {[
-                        ...week.items.map((it) => `${it.name} (${hours(it.hours)})`),
-                        ...week.leadItems.map((li) => `${li.name} (${hours(li.hours)} @ ${li.probability}%)`),
+                        ...week.items.map((it) => `${it.name} (${hours(it.hours)} booked)`),
+                        ...week.leadItems.map((li) => `${li.name} (${hours(li.hours)} est. @ ${li.probability}%)`),
                       ].join(" · ")}
                     </p>
                   ) : null}
@@ -267,124 +323,128 @@ function Forecast({ data }: { data: WorkspaceData }) {
         </Panel>
       ) : null}
 
-      <Panel
-        title="Leads"
-        aside={
-          <Button size="xs" variant="outline" onClick={() => setAddOpen(true)}>
-            <Plus /> Add lead
-          </Button>
-        }
-      >
-        {data.leads.length === 0 ? (
-          <EmptyState title="No leads yet" body="Track upcoming quotes and prospects to see weighted pipeline hours in your forecast." />
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[44rem] text-left">
-              <thead className="border-b text-xs text-muted-foreground">
-                <tr>
-                  <th scope="col" className="px-3 py-2 font-medium">Lead</th>
-                  <th scope="col" className="px-3 py-2 font-medium">Stage</th>
-                  <th scope="col" className="px-3 py-2 text-right font-medium">Est. value</th>
-                  <th scope="col" className="px-3 py-2 font-medium">Start</th>
-                  <th scope="col" className="px-3 py-2 text-right font-medium">Weeks</th>
-                  <th scope="col" className="px-3 py-2 text-right font-medium">Hrs/wk</th>
-                  <th scope="col" className="px-3 py-2 text-right font-medium">Weight</th>
-                  <th scope="col" className="w-10 px-2 py-2"><span className="sr-only">Delete</span></th>
-                </tr>
-              </thead>
-              <tbody className="divide-y">
-                {data.leads.map((lead) => {
-                  const effProb = lead.stage === "won" ? 100 : lead.stage === "lost" ? 0 : stageProbs[lead.stage];
-                  return (
-                    <tr key={lead.id}>
-                      <td className="px-3 py-2">
-                        <div className="font-medium">{lead.name}</div>
-                        {lead.company ? <div className="text-xs text-muted-foreground">{lead.company}</div> : null}
-                      </td>
-                      <td className="px-3 py-2">
-                        <Select
-                          value={lead.stage}
-                          onValueChange={(v) => {
-                            const stage = v as Lead["stage"];
-                            const probability = stage === "won" ? 100 : stage === "lost" ? 0 : stageProbs[stage];
-                            db.update("leads", lead.id, { stage, probability });
-                          }}
-                        >
-                          <SelectTrigger className="h-8 w-28" aria-label={`Stage for ${lead.name}`}>
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {(Object.keys(STAGE_LABEL) as Lead["stage"][]).map((s) => (
-                              <SelectItem key={s} value={s}>
-                                {STAGE_LABEL[s]}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      </td>
-                      <td className="px-3 py-2 text-right">
-                        <CommitInput
-                          type="number"
-                          min={0}
-                          value={lead.est_value ?? 0}
-                          aria-label={`Estimated value for ${lead.name}`}
-                          className="ml-auto h-8 w-24 text-right num"
-                          onCommit={(v) => db.update("leads", lead.id, { est_value: toNumber(v, lead.est_value ?? 0) })}
-                        />
-                      </td>
-                      <td className="px-3 py-2">
-                        <CommitInput
-                          type="date"
-                          value={lead.expected_start ?? ""}
-                          aria-label={`Expected start for ${lead.name}`}
-                          className="h-8 w-36"
-                          onCommit={(v) => db.update("leads", lead.id, { expected_start: v || null })}
-                        />
-                      </td>
-                      <td className="px-3 py-2 text-right">
-                        <CommitInput
-                          type="number"
-                          min={1}
-                          max={52}
-                          value={lead.est_weeks ?? 1}
-                          aria-label={`Estimated weeks for ${lead.name}`}
-                          className="ml-auto h-8 w-16 text-right num"
-                          onCommit={(v) => db.update("leads", lead.id, { est_weeks: Math.max(1, Math.round(toNumber(v, lead.est_weeks ?? 1, 52))) })}
-                        />
-                      </td>
-                      <td className="px-3 py-2 text-right">
-                        <CommitInput
-                          type="number"
-                          min={0}
-                          max={80}
-                          value={lead.weekly_hours ?? 0}
-                          aria-label={`Weekly hours for ${lead.name}`}
-                          className="ml-auto h-8 w-16 text-right num"
-                          onCommit={(v) => db.update("leads", lead.id, { weekly_hours: toNumber(v, lead.weekly_hours ?? 0, 80) })}
-                        />
-                      </td>
-                      <td className="num px-3 py-2 text-right text-muted-foreground">{effProb}%</td>
-                      <td className="px-2 py-2 text-right">
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={`Remove ${lead.name}`}
-                          onClick={() => db.remove("leads", lead.id)}
-                        >
-                          <Trash2 />
-                        </Button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Panel>
+      <div id="leads">
+        <Panel
+          title="Leads"
+          aside={
+            <Button size="xs" variant="outline" onClick={() => setAddOpen(true)}>
+              <Plus /> Add lead
+            </Button>
+          }
+        >
+          {data.leads.length === 0 ? (
+            <EmptyState title="No leads yet" body="Track upcoming quotes and prospects to see weighted pipeline estimates in your forecast." />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[44rem] text-left">
+                <thead className="border-b text-xs text-muted-foreground">
+                  <tr>
+                    <th scope="col" className="px-3 py-2 font-medium">Lead</th>
+                    <th scope="col" className="px-3 py-2 font-medium">Stage</th>
+                    <th scope="col" className="px-3 py-2 text-right font-medium">Est. value</th>
+                    <th scope="col" className="px-3 py-2 font-medium">Start</th>
+                    <th scope="col" className="px-3 py-2 text-right font-medium">Weeks</th>
+                    <th scope="col" className="px-3 py-2 text-right font-medium">Hrs/wk</th>
+                    <th scope="col" className="px-3 py-2 text-right font-medium">
+                      Weight ({SCENARIO_META[scenario].label})
+                    </th>
+                    <th scope="col" className="w-10 px-2 py-2"><span className="sr-only">Delete</span></th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y">
+                  {data.leads.map((lead) => {
+                    const effProb = lead.stage === "won" ? 100 : lead.stage === "lost" ? 0 : effectiveProbs[lead.stage];
+                    return (
+                      <tr key={lead.id}>
+                        <td className="px-3 py-2">
+                          <div className="font-medium">{lead.name}</div>
+                          {lead.company ? <div className="text-xs text-muted-foreground">{lead.company}</div> : null}
+                        </td>
+                        <td className="px-3 py-2">
+                          <Select
+                            value={lead.stage}
+                            onValueChange={(v) => {
+                              const stage = v as Lead["stage"];
+                              const probability = stage === "won" ? 100 : stage === "lost" ? 0 : stageProbs[stage];
+                              db.update("leads", lead.id, { stage, probability });
+                            }}
+                          >
+                            <SelectTrigger className="h-8 w-28" aria-label={`Stage for ${lead.name}`}>
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {(Object.keys(STAGE_LABEL) as Lead["stage"][]).map((s) => (
+                                <SelectItem key={s} value={s}>
+                                  {STAGE_LABEL[s]}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          <CommitInput
+                            type="number"
+                            min={0}
+                            value={lead.est_value ?? 0}
+                            aria-label={`Estimated value for ${lead.name}`}
+                            className="ml-auto h-8 w-24 text-right num"
+                            onCommit={(v) => db.update("leads", lead.id, { est_value: toNumber(v, lead.est_value ?? 0) })}
+                          />
+                        </td>
+                        <td className="px-3 py-2">
+                          <CommitInput
+                            type="date"
+                            value={lead.expected_start ?? ""}
+                            aria-label={`Expected start for ${lead.name}`}
+                            className="h-8 w-36"
+                            onCommit={(v) => db.update("leads", lead.id, { expected_start: v || null })}
+                          />
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          <CommitInput
+                            type="number"
+                            min={1}
+                            max={52}
+                            value={lead.est_weeks ?? 1}
+                            aria-label={`Estimated weeks for ${lead.name}`}
+                            className="ml-auto h-8 w-16 text-right num"
+                            onCommit={(v) => db.update("leads", lead.id, { est_weeks: Math.max(1, Math.round(toNumber(v, lead.est_weeks ?? 1, 52))) })}
+                          />
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          <CommitInput
+                            type="number"
+                            min={0}
+                            max={80}
+                            value={lead.weekly_hours ?? 0}
+                            aria-label={`Weekly hours for ${lead.name}`}
+                            className="ml-auto h-8 w-16 text-right num"
+                            onCommit={(v) => db.update("leads", lead.id, { weekly_hours: toNumber(v, lead.weekly_hours ?? 0, 80) })}
+                          />
+                        </td>
+                        <td className="num px-3 py-2 text-right text-muted-foreground">{effProb}%</td>
+                        <td className="px-2 py-2 text-right">
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={`Remove ${lead.name}`}
+                            onClick={() => db.remove("leads", lead.id)}
+                          >
+                            <Trash2 />
+                          </Button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Panel>
+      </div>
 
       <div id="outreach">
-        <Panel title="Warm outreach" aside="Up to 5 suggestions · never sent automatically">
+        <Panel title="Warm outreach" aside="Up to 5 suggestions · editable drafts · never sent automatically">
           {suggestions.length === 0 ? (
             <EmptyState
               title="No outreach suggestions right now"
@@ -458,7 +518,7 @@ function Forecast({ data }: { data: WorkspaceData }) {
         </Panel>
       </div>
 
-      <Panel title="Radar settings" aside="Stage weights saved in browser">
+      <Panel title="Radar settings" aside="Base stage weights saved in browser">
         <div className="grid gap-3 p-3 sm:grid-cols-2 lg:grid-cols-5">
           <div className="space-y-1.5">
             <Label htmlFor="fc-cap">Weekly capacity (h)</Label>
@@ -550,7 +610,7 @@ function AddLeadDialog({
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Add lead</DialogTitle>
-          <DialogDescription>Weighted by stage probability to project upcoming capacity.</DialogDescription>
+          <DialogDescription>Weighted by stage probability as an estimate only — never counted as guaranteed revenue.</DialogDescription>
         </DialogHeader>
         <form onSubmit={submit} className="space-y-3">
           <div className="space-y-1.5">

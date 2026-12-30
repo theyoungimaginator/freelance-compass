@@ -1,10 +1,12 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { Info } from "lucide-react";
+import { AlertTriangle, ChevronDown, Info } from "lucide-react";
 import { useMemo } from "react";
 import { EmptyState, Page, Panel, Stat, WorkspaceGate } from "@/components/bits";
 import { CommitInput, toNumber } from "@/components/commit-input";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
+import { detectPaymentCurrencies } from "@/lib/action-queue";
+import { useLocalExt } from "@/lib/local-ext";
 import { fromMinor, formatMinor } from "@/lib/money";
 import { computeSalaryPlan, SALARY_DISCLAIMER } from "@/lib/salary";
 import { useDb } from "@/lib/store";
@@ -21,8 +23,10 @@ export const Route = createFileRoute("/app/salary")({
 
 function Salary({ data }: { data: WorkspaceData }) {
   const db = useDb();
+  const ext = useLocalExt(data.workspace.id);
   const now = useMemo(() => new Date(), []);
   const plan = useMemo(() => computeSalaryPlan(data, now), [data, now]);
+  const currencyInfo = useMemo(() => detectPaymentCurrencies(data, ext), [data, ext]);
   const currency = plan.currency;
   const s = data.salary_settings[0];
   const fmt = (minor: number) => formatMinor(minor, currency, { decimals: false });
@@ -51,57 +55,115 @@ function Salary({ data }: { data: WorkspaceData }) {
         ) : null}
       </div>
 
+      {currencyInfo.mixed ? (
+        <div role="status" className="flex items-start gap-2 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2.5 text-xs text-warn">
+          <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <div>
+            <p className="font-medium">Multiple payment currencies detected ({currencyInfo.currencies.join(", ")})</p>
+            <p className="mt-0.5 text-warn/90">
+              Salary calculations currently treat recorded payment numbers in your workspace currency ({currencyInfo.workspaceCurrency}) without live FX conversion. Verify amounts before relying on this estimate.
+            </p>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Separated core buckets: Cash received, Unpaid excluded, Buffer, Safe to spend */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat
-          label="Monthly salary"
-          value={fmt(plan.salaryMinor)}
-          note={plan.limitedBy === "buffer" ? "Capped by buffer" : plan.limitedBy === "income" ? "Based on 6-mo avg net" : "No payments yet"}
-          tone={plan.salaryMinor > 0 ? "good" : undefined}
+          label="Cash received (this mo)"
+          value={fmt(plan.receivedThisMonthMinor)}
+          note="Paid payments only"
+          tone={plan.receivedThisMonthMinor > 0 ? "good" : undefined}
+        />
+        <Stat
+          label="Unpaid excluded"
+          value={fmt(plan.unpaidExcludedMinor)}
+          note="Sent invoices never count"
+        />
+        <Stat
+          label="Buffer"
+          value={fmt(plan.bufferBalanceMinor)}
+          note={`Target ${fmt(plan.bufferTargetMinor)} · ${plan.runwayMonths} mo runway`}
+          tone={plan.runwayMonths >= plan.runwayTargetMonths ? "good" : plan.runwayMonths < 1.5 ? "bad" : "warn"}
         />
         <Stat
           label="Safe to spend"
           value={fmt(plan.safeToSpendMinor)}
-          note="This month from buffer"
-        />
-        <Stat
-          label="Buffer balance"
-          value={fmt(plan.bufferBalanceMinor)}
-          note={`Target ${fmt(plan.bufferTargetMinor)}`}
-        />
-        <Stat
-          label="Runway"
-          value={`${plan.runwayMonths} mo`}
-          note={`Goal: ${plan.runwayTargetMonths} mo`}
-          tone={plan.runwayMonths >= plan.runwayTargetMonths ? "good" : plan.runwayMonths < 1.5 ? "bad" : "warn"}
+          note={`Suggested pay: ${fmt(plan.salaryMinor)}/mo`}
+          tone={plan.safeToSpendMinor > 0 ? "good" : undefined}
         />
       </div>
 
-      <Panel title="Why it changed">
+      <Panel title="Suggested monthly salary & formula disclosure">
         <div className="space-y-3 p-3">
-          <p>{plan.whyItChanged}</p>
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <div>
+              <p className="text-xs text-muted-foreground">Suggested monthly salary (based on received payments)</p>
+              <p className="num text-2xl font-medium">{fmt(plan.salaryMinor)}</p>
+            </div>
+            <span className="rounded border bg-secondary px-2 py-0.5 text-xs text-muted-foreground">
+              {plan.limitedBy === "buffer"
+                ? "Capped by buffer"
+                : plan.limitedBy === "income"
+                  ? "Set by 6-mo avg net"
+                  : plan.limitedBy === "both"
+                    ? "Income and buffer match"
+                    : "No payments yet"}
+            </span>
+          </div>
+
+          <div className="space-y-1">
+            <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Why it changed</p>
+            <p className="text-sm">{plan.whyItChanged}</p>
+          </div>
+
           <div className="grid gap-3 border-t pt-3 sm:grid-cols-3">
             <div>
-              <p className="text-xs text-muted-foreground">6-month avg net income</p>
+              <p className="text-xs text-muted-foreground">Cash received avg (net/mo)</p>
               <p className="num text-base font-medium">{fmt(plan.avgNetMonthlyMinor)}</p>
+              <p className="text-[11px] text-muted-foreground">After {plan.taxRatePct}% tax &amp; expenses</p>
             </div>
             <div>
-              <p className="text-xs text-muted-foreground">Buffer ÷ {plan.runwayTargetMonths} runway months</p>
+              <p className="text-xs text-muted-foreground">Buffer ÷ {plan.runwayTargetMonths} runway mo</p>
               <p className="num text-base font-medium">{fmt(plan.bufferCapMinor)}</p>
+              <p className="text-[11px] text-muted-foreground">User-entered balance</p>
             </div>
             <div>
               <p className="text-xs text-muted-foreground">Unpaid invoices excluded</p>
               <p className="num text-base font-medium text-muted-foreground">{fmt(plan.unpaidExcludedMinor)}</p>
+              <p className="text-[11px] text-muted-foreground">Excluded until paid</p>
             </div>
           </div>
-          <p className="text-xs text-muted-foreground">
-            Formula: lower of average net monthly income (after tax and expenses) and tracked buffer divided by runway months. Only recorded payments count — unpaid invoices never count.
-          </p>
+
+          <details className="rounded-md border bg-secondary/30 px-3 py-2 text-xs">
+            <summary className="flex cursor-pointer items-center justify-between font-medium text-foreground">
+              <span>Exact formula disclosure</span>
+              <ChevronDown className="size-3.5 text-muted-foreground" aria-hidden="true" />
+            </summary>
+            <div className="mt-2 space-y-1.5 text-muted-foreground">
+              <p>
+                <span className="font-medium text-foreground">Monthly net income</span> = Cash received (payments only) − Tax set-aside ({plan.taxRatePct}%) − Business expenses ({fmt(plan.monthlyExpensesMinor)}/mo)
+              </p>
+              <p>
+                <span className="font-medium text-foreground">Suggested monthly salary</span> = min(avg monthly net over active window [{fmt(plan.avgNetMonthlyMinor)}], Buffer ÷ {plan.runwayTargetMonths} runway months [{fmt(plan.bufferCapMinor)}]) = <span className="num font-medium text-foreground">{fmt(plan.salaryMinor)}</span>
+              </p>
+              <p>
+                <span className="font-medium text-foreground">Safe to spend</span> = min(Suggested monthly salary [{fmt(plan.salaryMinor)}], Tracked buffer [{fmt(plan.bufferBalanceMinor)}]) = <span className="num font-medium text-foreground">{fmt(plan.safeToSpendMinor)}</span>
+              </p>
+              <p>
+                <span className="font-medium text-foreground">Runway</span> = Tracked buffer ({fmt(plan.bufferBalanceMinor)}) ÷ (Salary + Expenses [{fmt(plan.salaryMinor + plan.monthlyExpensesMinor)}]) = <span className="num font-medium text-foreground">{plan.runwayMonths} mo</span>
+              </p>
+              <p>
+                Unpaid, draft, and void invoices ({fmt(plan.unpaidExcludedMinor)} sent &amp; unpaid) are strictly excluded from cash received. Tracked buffer is a manual planning figure — ClientRank never connects to your bank or moves money.
+              </p>
+            </div>
+          </details>
         </div>
       </Panel>
 
       <Panel title="This month cash flow">
         <dl className="grid grid-cols-2 gap-y-2 p-3 sm:max-w-md">
-          <dt className="text-muted-foreground">Received (payments only)</dt>
+          <dt className="text-muted-foreground">Cash received (payments only)</dt>
           <dd className="num text-right font-medium">{fmt(plan.receivedThisMonthMinor)}</dd>
           <dt className="text-muted-foreground">Tax set-aside ({plan.taxRatePct}%)</dt>
           <dd className="num text-right">−{fmt(plan.taxThisMonthMinor)}</dd>
@@ -135,7 +197,7 @@ function Salary({ data }: { data: WorkspaceData }) {
               <thead className="border-b text-xs text-muted-foreground">
                 <tr>
                   <th scope="col" className="px-3 py-2 font-medium">Month</th>
-                  <th scope="col" className="px-3 py-2 text-right font-medium">Received</th>
+                  <th scope="col" className="px-3 py-2 text-right font-medium">Cash received</th>
                   <th scope="col" className="px-3 py-2 text-right font-medium">Tax</th>
                   <th scope="col" className="px-3 py-2 text-right font-medium">Expenses</th>
                   <th scope="col" className="px-3 py-2 text-right font-medium">Net</th>

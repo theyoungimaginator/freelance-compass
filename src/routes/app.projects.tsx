@@ -1,12 +1,20 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { ChevronDown, Hourglass, Play, Plus, Square, Trash2 } from "lucide-react";
+import { ArrowRight, ChevronDown, Hourglass, Play, Plus, Search, Square, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { AdvisorCallout } from "@/components/advisor-callout";
 import { Bar, EmptyState, NothingYet, Page, Panel, WorkspaceGate } from "@/components/bits";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -18,7 +26,7 @@ import { updateLocalExt, useLocalExt, type ProjectExpense } from "@/lib/local-ex
 import { effectiveTaskDueDate, type ProjectView, type WaitPeriodRange } from "@/lib/metrics";
 import { formatMinor, toMinor } from "@/lib/money";
 import { useDb } from "@/lib/store";
-import type { WorkspaceData } from "@/lib/types";
+import type { Project, TimeEntry, WorkspaceData } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/app/projects")({
@@ -31,66 +39,526 @@ export const Route = createFileRoute("/app/projects")({
 });
 
 const ORDER = { active: 0, waiting: 1, done: 2 } as const;
+type StatusFilter = "all" | Project["status"];
+type SortKey = "deadline" | "client" | "tracked";
+
+const WAITING_REASON_PRESETS = ["Files", "Feedback", "Approval", "Payment", "Custom"] as const;
 
 function Projects({ data }: { data: WorkspaceData }) {
+  const db = useDb();
   const { projects } = useInsights(data);
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
-  const sorted = projects
-    .slice()
-    .sort((a, z) => ORDER[a.project.status] - ORDER[z.project.status] || (a.deadline ?? "9").localeCompare(z.deadline ?? "9"));
-  const openId = search.project ?? sorted[0]?.project.id;
+
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [query, setQuery] = useState("");
+  const [sortBy, setSortBy] = useState<SortKey>("deadline");
+
+  // Shared dialogs for single-running-timer guard and required waiting reason
+  const [timerConflictTarget, setTimerConflictTarget] = useState<ProjectView | null>(null);
+  const [waitingTarget, setWaitingTarget] = useState<ProjectView | null>(null);
+
+  const runningGlobal = useMemo(() => {
+    const entry = data.time_entries.find((t) => !t.ended_at);
+    if (!entry) return null;
+    const projectView = projects.find((pv) => pv.project.id === entry.project_id);
+    return { entry, projectView };
+  }, [data.time_entries, projects]);
+
+  const counts = useMemo(() => {
+    const active = projects.filter((pv) => pv.project.status === "active").length;
+    const waiting = projects.filter((pv) => pv.project.status === "waiting").length;
+    const done = projects.filter((pv) => pv.project.status === "done").length;
+    const billable = projects.reduce((sum, pv) => sum + pv.billableHours, 0);
+    const nonBillable = projects.reduce((sum, pv) => sum + pv.nonBillableHours, 0);
+    return { all: projects.length, active, waiting, done, billable, nonBillable };
+  }, [projects]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return projects
+      .filter((pv) => statusFilter === "all" || pv.project.status === statusFilter)
+      .filter((pv) => {
+        if (!q) return true;
+        return (
+          pv.project.name.toLowerCase().includes(q) ||
+          (pv.client?.name ?? "").toLowerCase().includes(q)
+        );
+      })
+      .slice()
+      .sort((a, z) => {
+        if (sortBy === "client") {
+          return (
+            (a.client?.name ?? "zzz").localeCompare(z.client?.name ?? "zzz") ||
+            ORDER[a.project.status] - ORDER[z.project.status] ||
+            a.project.name.localeCompare(z.project.name)
+          );
+        }
+        if (sortBy === "tracked") {
+          return z.hoursTracked - a.hoursTracked || a.project.name.localeCompare(z.project.name);
+        }
+        return (
+          ORDER[a.project.status] - ORDER[z.project.status] ||
+          (a.deadline ?? "9999-12-31").localeCompare(z.deadline ?? "9999-12-31")
+        );
+      });
+  }, [projects, statusFilter, query, sortBy]);
+
+  const openId = search.project && filtered.some((pv) => pv.project.id === search.project)
+    ? search.project
+    : search.project
+      ? search.project
+      : filtered[0]?.project.id;
+
+  const stopTimerEntry = (entry: TimeEntry) => {
+    const now = new Date();
+    const minutes = Math.max(1, Math.round((now.getTime() - new Date(entry.started_at).getTime()) / 60000));
+    db.update("time_entries", entry.id, { ended_at: now.toISOString(), minutes });
+    return minutes;
+  };
+
+  const startTimerOnProject = (pv: ProjectView) => {
+    const now = new Date();
+    db.insert("time_entries", {
+      project_id: pv.project.id,
+      task_id: null,
+      user_id: data.member.user_id,
+      started_at: now.toISOString(),
+      ended_at: null,
+      minutes: 0,
+      note: null,
+      billable: true,
+    });
+    toast.success(`Timer started on ${pv.project.name}`);
+  };
+
+  const handleTimerClick = (pv: ProjectView) => {
+    if (pv.running) {
+      const minutes = stopTimerEntry(pv.running);
+      toast.success(`Stopped timer (${hours(minutes / 60)})`);
+      return;
+    }
+    if (runningGlobal && runningGlobal.entry.project_id !== pv.project.id) {
+      setTimerConflictTarget(pv);
+      return;
+    }
+    startTimerOnProject(pv);
+  };
+
+  const confirmSwitchTimer = () => {
+    if (!timerConflictTarget) return;
+    if (runningGlobal) {
+      stopTimerEntry(runningGlobal.entry);
+    }
+    startTimerOnProject(timerConflictTarget);
+    setTimerConflictTarget(null);
+  };
+
+  const handleWaitingClick = (pv: ProjectView) => {
+    if (pv.openWaiting) {
+      const now = new Date().toISOString();
+      db.update("waiting_periods", pv.openWaiting.id, { ended_at: now });
+      db.update("projects", pv.project.id, { status: "active" });
+      toast.success(`Resumed ${pv.project.name}`);
+    } else {
+      setWaitingTarget(pv);
+    }
+  };
+
+  const confirmStartWaiting = (reason: string) => {
+    if (!waitingTarget) return;
+    const trimmed = reason.trim();
+    if (!trimmed) return;
+    const now = new Date().toISOString();
+    db.insert("waiting_periods", {
+      project_id: waitingTarget.project.id,
+      reason: trimmed.slice(0, 200),
+      started_at: now,
+      ended_at: null,
+    });
+    db.update("projects", waitingTarget.project.id, { status: "waiting" });
+    toast.success(`Marked waiting on client: ${trimmed}`);
+    setWaitingTarget(null);
+  };
 
   return (
-    <Page title="Projects" description="Tasks, time and revisions for each job." actions={data.clients.length > 0 ? <AddProject data={data} /> : undefined}>
+    <Page
+      title="Projects"
+      description="Tasks, time, revisions, and waiting clocks for each job."
+      actions={data.clients.length > 0 ? <AddProject data={data} /> : undefined}
+    >
       {data.clients.length === 0 ? (
         <NothingYet data={data} what="projects" />
-      ) : sorted.length === 0 ? (
+      ) : projects.length === 0 ? (
         <Panel>
           <EmptyState title="No projects yet" body="Add a project to track its tasks, time and revisions." />
         </Panel>
       ) : (
         <div className="space-y-3">
-          {sorted.map((pv) => {
-            const open = pv.project.id === openId;
-            const p = pv.project;
-            return (
-              <Panel key={p.id}>
-                <button
+          {/* Active single-timer banner */}
+          {runningGlobal ? (
+            <div
+              role="status"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/40 bg-primary/5 px-3 py-2 text-sm"
+            >
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span className="font-medium text-primary">Timer running</span>
+                <span className="truncate text-foreground">
+                  {runningGlobal.projectView?.project.name ?? "Active project"}
+                </span>
+                <Elapsed since={runningGlobal.entry.started_at} />
+              </div>
+              <Button
+                type="button"
+                variant="destructive"
+                size="sm"
+                className="h-9 sm:h-8"
+                onClick={() => {
+                  const minutes = stopTimerEntry(runningGlobal.entry);
+                  toast.success(`Stopped timer (${hours(minutes / 60)})`);
+                }}
+              >
+                <Square /> Stop timer
+              </Button>
+            </div>
+          ) : null}
+
+          {/* Filter pills, search & sort */}
+          <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter projects by status">
+              {(
+                [
+                  ["all", `All (${counts.all})`],
+                  ["active", `Active (${counts.active})`],
+                  ["waiting", `Waiting (${counts.waiting})`],
+                  ["done", `Done (${counts.done})`],
+                ] as const
+              ).map(([key, label]) => (
+                <Button
+                  key={key}
                   type="button"
-                  aria-expanded={open}
-                  className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-2.5 text-left"
-                  onClick={() => void navigate({ to: ".", search: open ? {} : { project: p.id }, replace: true })}
+                  size="sm"
+                  variant={statusFilter === key ? "default" : "outline"}
+                  aria-pressed={statusFilter === key}
+                  onClick={() => setStatusFilter(key)}
+                  className="h-8 rounded-full px-3 text-xs"
                 >
-                  <span className="min-w-0">
-                    <span className="block truncate font-medium">{p.name}</span>
-                    <span className="block truncate text-xs text-muted-foreground">
-                      {pv.client?.name ?? "Unknown client"} · {statusText(pv)}
-                    </span>
-                  </span>
-                  <span className="flex shrink-0 items-center gap-3">
-                    {pv.running ? <span className="text-xs font-medium text-primary">Timer running</span> : null}
-                    <span className="num text-xs text-muted-foreground">{hours(pv.hoursTracked)}</span>
-                    <ChevronDown className={cn("size-4 text-muted-foreground transition-transform", open && "rotate-180")} aria-hidden="true" />
-                  </span>
-                </button>
-                {open ? <ProjectDetail data={data} pv={pv} /> : null}
-              </Panel>
-            );
-          })}
+                  {label}
+                </Button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative min-w-0 flex-1 sm:w-52 sm:flex-none">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+                <Input
+                  type="search"
+                  aria-label="Search projects or clients"
+                  placeholder="Search project or client"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  className="h-9 pl-8 text-xs sm:h-8"
+                />
+              </div>
+              <Select value={sortBy} onValueChange={(v) => setSortBy(v as SortKey)}>
+                <SelectTrigger aria-label="Sort projects" className="h-9 w-36 text-xs sm:h-8">
+                  <SelectValue placeholder="Sort" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="deadline">Sort: Deadline</SelectItem>
+                  <SelectItem value="client">Sort: Client</SelectItem>
+                  <SelectItem value="tracked">Sort: Tracked</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+
+          {/* Compact billable vs non-billable summary strip */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card px-3 py-2 text-xs">
+            <span className="text-muted-foreground">
+              Tracked across all projects:{" "}
+              <span className="num font-medium text-foreground">{hours(counts.billable)} billable</span>
+              {" · "}
+              <span className="num">{hours(counts.nonBillable)} non-billable</span>
+            </span>
+            <Link to="/app/invoices" className="inline-flex items-center gap-1 font-medium text-primary hover:underline">
+              Review invoices <ArrowRight className="size-3" aria-hidden="true" />
+            </Link>
+          </div>
+
+          {filtered.length === 0 ? (
+            <Panel>
+              <EmptyState
+                title="No matching projects"
+                body="Try clearing your search or switching status filter."
+                action={
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setStatusFilter("all");
+                      setQuery("");
+                    }}
+                  >
+                    Clear filters
+                  </Button>
+                }
+              />
+            </Panel>
+          ) : (
+            <div className="space-y-3">
+              {filtered.map((pv) => {
+                const open = pv.project.id === openId;
+                const p = pv.project;
+                const projectInvoices = data.invoices.filter((i) => i.project_id === p.id && i.status !== "void");
+                const hasInvoice = projectInvoices.length > 0;
+                return (
+                  <Panel key={p.id}>
+                    <div className="px-3 py-2.5">
+                      <button
+                        type="button"
+                        aria-expanded={open}
+                        className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 text-left"
+                        onClick={() => void navigate({ to: ".", search: open ? {} : { project: p.id }, replace: true })}
+                      >
+                        <span className="min-w-0">
+                          <span className="flex flex-wrap items-center gap-2">
+                            <span className="truncate font-medium">{p.name}</span>
+                            <StatusPill status={p.status} />
+                          </span>
+                          <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                            {pv.client?.name ?? "Unknown client"} · {statusText(pv)}
+                          </span>
+                        </span>
+                        <span className="flex shrink-0 items-center gap-2.5">
+                          {pv.running ? <span className="hidden text-xs font-medium text-primary sm:inline">Timer running</span> : null}
+                          <span className="num text-xs text-muted-foreground">{hours(pv.hoursTracked)}</span>
+                          <ChevronDown className={cn("size-4 text-muted-foreground transition-transform", open && "rotate-180")} aria-hidden="true" />
+                        </span>
+                      </button>
+
+                      {/* Compact per-project unbilled billable hours strip */}
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t pt-2 text-xs">
+                        <span className="text-muted-foreground">
+                          <span className="num font-medium text-foreground">
+                            {hours(pv.billableHours)} {hasInvoice ? "billable" : "unbilled billable"}
+                          </span>
+                          {" · "}
+                          <span className="num">{hours(pv.nonBillableHours)} non-billable</span>
+                          {hasInvoice ? (
+                            <span className="ml-1.5 text-muted-foreground">
+                              (linked: {projectInvoices.map((i) => i.number).join(", ")})
+                            </span>
+                          ) : null}
+                        </span>
+                        <Link to="/app/invoices" className="font-medium text-primary hover:underline">
+                          {hasInvoice ? "View invoices" : "Bill in Invoices"}
+                        </Link>
+                      </div>
+
+                      {/* Thumb-friendly quick controls visible on mobile without hunting inside detail */}
+                      {!open && p.status !== "done" ? (
+                        <div className="mt-2 grid grid-cols-2 gap-2 sm:hidden">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={pv.running ? "destructive" : "outline"}
+                            className="h-9"
+                            onClick={() => handleTimerClick(pv)}
+                          >
+                            {pv.running ? <Square /> : <Play />}
+                            {pv.running ? "Stop timer" : "Start timer"}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={pv.openWaiting ? "default" : "outline"}
+                            className="h-9"
+                            onClick={() => handleWaitingClick(pv)}
+                          >
+                            <Hourglass />
+                            {pv.openWaiting ? "Resume" : "Waiting"}
+                          </Button>
+                        </div>
+                      ) : null}
+                    </div>
+
+                    {open ? (
+                      <ProjectDetail
+                        data={data}
+                        pv={pv}
+                        onTimerClick={() => handleTimerClick(pv)}
+                        onWaitingClick={() => handleWaitingClick(pv)}
+                      />
+                    ) : null}
+                  </Panel>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
+
+      {/* Single-running-timer guard dialog */}
+      <Dialog open={Boolean(timerConflictTarget)} onOpenChange={(open) => !open && setTimerConflictTarget(null)}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Another timer is running</DialogTitle>
+            <DialogDescription>
+              Only one timer can run at a time to keep tracked hours accurate.
+            </DialogDescription>
+          </DialogHeader>
+          {runningGlobal && timerConflictTarget ? (
+            <div className="space-y-2 rounded-md border bg-secondary/40 px-3 py-2 text-sm">
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate font-medium">
+                  {runningGlobal.projectView?.project.name ?? "Active project"}
+                </span>
+                <Elapsed since={runningGlobal.entry.started_at} />
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Stop that timer and start a new one on <span className="font-medium text-foreground">{timerConflictTarget.project.name}</span>?
+              </p>
+            </div>
+          ) : null}
+          <DialogFooter className="flex-wrap gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => setTimerConflictTarget(null)}>
+              Cancel
+            </Button>
+            <Button type="button" size="sm" onClick={confirmSwitchTimer}>
+              Stop &amp; start here
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Required waiting reason dialog */}
+      <WaitingReasonDialog
+        target={waitingTarget}
+        onClose={() => setWaitingTarget(null)}
+        onConfirm={confirmStartWaiting}
+      />
     </Page>
+  );
+}
+
+function StatusPill({ status }: { status: Project["status"] }) {
+  const style =
+    status === "waiting"
+      ? "border-warn/40 bg-warn/10 text-warn"
+      : status === "done"
+        ? "border-primary/40 bg-primary/10 text-primary"
+        : "border-border bg-secondary text-foreground";
+  const label = status === "waiting" ? "Waiting" : status === "done" ? "Done" : "Active";
+  return (
+    <span className={cn("inline-flex rounded border px-1.5 py-0.5 text-[0.6875rem] font-medium leading-none", style)}>
+      {label}
+    </span>
+  );
+}
+
+function WaitingReasonDialog({
+  target,
+  onClose,
+  onConfirm,
+}: {
+  target: ProjectView | null;
+  onClose: () => void;
+  onConfirm: (reason: string) => void;
+}) {
+  const [preset, setPreset] = useState<(typeof WAITING_REASON_PRESETS)[number]>("Feedback");
+  const [reason, setReason] = useState("Client feedback");
+
+  useEffect(() => {
+    if (target) {
+      setPreset("Feedback");
+      setReason("Feedback");
+    }
+  }, [target]);
+
+  const choosePreset = (p: (typeof WAITING_REASON_PRESETS)[number]) => {
+    setPreset(p);
+    if (p === "Custom") setReason("");
+    else setReason(p);
+  };
+
+  return (
+    <Dialog open={Boolean(target)} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle>Waiting on client</DialogTitle>
+          <DialogDescription>
+            Record what you are waiting for on {target?.project.name ?? "this project"}. Working days spent waiting pause the deadline.
+          </DialogDescription>
+        </DialogHeader>
+        <form
+          className="space-y-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!reason.trim()) return;
+            onConfirm(reason);
+          }}
+        >
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Waiting reason presets">
+            {WAITING_REASON_PRESETS.map((p) => (
+              <Button
+                key={p}
+                type="button"
+                size="xs"
+                variant={preset === p ? "default" : "outline"}
+                aria-pressed={preset === p}
+                onClick={() => choosePreset(p)}
+              >
+                {p}
+              </Button>
+            ))}
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="waiting-reason-input">What are you waiting for? (required)</Label>
+            <Input
+              id="waiting-reason-input"
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              placeholder="e.g. Final brand assets or approval"
+              maxLength={200}
+              required
+            />
+          </div>
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" size="sm" disabled={!reason.trim()}>
+              Start waiting clock
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }
 
 function statusText(pv: ProjectView): string {
   if (pv.project.status === "done") return pv.project.completed_at ? `Done ${day(pv.project.completed_at)}` : "Done";
-  if (pv.openWaiting) return `Waiting on client · deadline paused, now ${day(pv.deadline)}`;
+  if (pv.openWaiting) {
+    const reason = pv.openWaiting.reason?.trim() ? ` (${pv.openWaiting.reason.trim()})` : "";
+    return `Waiting on client${reason} · now due ${day(pv.deadline)}`;
+  }
   return pv.deadline ? `Due ${day(pv.deadline)}` : "No deadline";
 }
 
-function ProjectDetail({ data, pv }: { data: WorkspaceData; pv: ProjectView }) {
+function ProjectDetail({
+  data,
+  pv,
+  onTimerClick,
+  onWaitingClick,
+}: {
+  data: WorkspaceData;
+  pv: ProjectView;
+  onTimerClick: () => void;
+  onWaitingClick: () => void;
+}) {
   const db = useDb();
   const { ranked, now } = useInsights(data);
   const ext = useLocalExt(data.workspace.id);
@@ -215,7 +683,10 @@ function ProjectDetail({ data, pv }: { data: WorkspaceData; pv: ProjectView }) {
 
   const setProjectDependency = (dependsOnId: string) => {
     const nextDep = !dependsOnId || dependsOnId === "__none__" ? null : dependsOnId;
-    if (nextDep && wouldCreateProjectCycle(nextDep)) return;
+    if (nextDep && (nextDep === p.id || wouldCreateProjectCycle(nextDep))) {
+      toast.error("Circular project dependency blocked.");
+      return;
+    }
     updateLocalExt(data.workspace.id, (prev) => ({
       ...prev,
       projectMeta: {
@@ -228,7 +699,10 @@ function ProjectDetail({ data, pv }: { data: WorkspaceData; pv: ProjectView }) {
 
   const setTaskDependency = (taskId: string, dependsOnId: string) => {
     const nextDep = !dependsOnId || dependsOnId === "__none__" ? null : dependsOnId;
-    if (nextDep && wouldCreateTaskCycle(taskId, nextDep)) return;
+    if (nextDep && (nextDep === taskId || wouldCreateTaskCycle(taskId, nextDep))) {
+      toast.error("Circular task dependency blocked.");
+      return;
+    }
     updateLocalExt(data.workspace.id, (prev) => {
       const nextDeps = { ...prev.taskDeps };
       if (nextDep) nextDeps[taskId] = nextDep;
@@ -236,36 +710,6 @@ function ProjectDetail({ data, pv }: { data: WorkspaceData; pv: ProjectView }) {
       return { ...prev, taskDeps: nextDeps };
     });
     db.update("tasks", taskId, { depends_on_task_id: nextDep });
-  };
-
-  const toggleWaiting = () => {
-    const now = new Date().toISOString();
-    if (pv.openWaiting) {
-      db.update("waiting_periods", pv.openWaiting.id, { ended_at: now });
-      db.update("projects", p.id, { status: "active" });
-    } else {
-      db.insert("waiting_periods", { project_id: p.id, reason: null, started_at: now, ended_at: null });
-      db.update("projects", p.id, { status: "waiting" });
-    }
-  };
-
-  const toggleTimer = () => {
-    const now = new Date();
-    if (pv.running) {
-      const minutes = Math.max(1, Math.round((now.getTime() - new Date(pv.running.started_at).getTime()) / 60000));
-      db.update("time_entries", pv.running.id, { ended_at: now.toISOString(), minutes });
-    } else {
-      db.insert("time_entries", {
-        project_id: p.id,
-        task_id: null,
-        user_id: data.member.user_id,
-        started_at: now.toISOString(),
-        ended_at: null,
-        minutes: 0,
-        note: null,
-        billable: true,
-      });
-    }
   };
 
   const addManualTime = (e: React.FormEvent) => {
@@ -294,6 +738,19 @@ function ProjectDetail({ data, pv }: { data: WorkspaceData; pv: ProjectView }) {
 
   return (
     <div className="space-y-4 border-t p-3">
+      {/* Thumb-friendly primary actions bar */}
+      {p.status !== "done" ? (
+        <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap sm:items-center">
+          <Button variant={pv.running ? "destructive" : "default"} size="sm" className="h-10 sm:h-8" onClick={onTimerClick}>
+            {pv.running ? <Square /> : <Play />} {pv.running ? "Stop timer" : "Start timer"}
+          </Button>
+          {pv.running ? <Elapsed since={pv.running.started_at} /> : null}
+          <Button variant={pv.openWaiting ? "default" : "outline"} size="sm" className="h-10 sm:h-8" onClick={onWaitingClick}>
+            <Hourglass /> {pv.openWaiting ? "Client replied, resume" : "Waiting on client"}
+          </Button>
+        </div>
+      ) : null}
+
       <div className="grid gap-x-6 gap-y-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
         <div className="space-y-4">
           <div>
@@ -316,16 +773,11 @@ function ProjectDetail({ data, pv }: { data: WorkspaceData; pv: ProjectView }) {
               )}
             </p>
             {pv.openWaiting ? (
-              <p className="mt-1 text-xs text-warn">
-                Paused: working days waiting move the deadline and dependent tasks forward.
+              <p className="mt-1 rounded border border-warn/40 bg-warn/10 px-2.5 py-1.5 text-xs text-warn">
+                Paused on client: <span className="font-medium">{pv.openWaiting.reason?.trim() || "Reason not specified"}</span>. Working days waiting move the deadline and dependent tasks forward.
               </p>
             ) : null}
             <div className="mt-2 flex flex-wrap items-center gap-2">
-              {p.status !== "done" ? (
-                <Button variant={pv.openWaiting ? "default" : "outline"} size="sm" onClick={toggleWaiting}>
-                  <Hourglass /> {pv.openWaiting ? "Client replied, resume" : "Waiting on client"}
-                </Button>
-              ) : null}
               <Button
                 variant="outline"
                 size="sm"
@@ -416,18 +868,12 @@ function ProjectDetail({ data, pv }: { data: WorkspaceData; pv: ProjectView }) {
           </div>
 
           <div>
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Timer &amp; manual time</h3>
-            <div className="mt-1 flex flex-wrap items-center gap-3">
-              <Button variant={pv.running ? "destructive" : "default"} size="sm" onClick={toggleTimer}>
-                {pv.running ? <Square /> : <Play />} {pv.running ? "Stop timer" : "Start timer"}
-              </Button>
-              {pv.running ? <Elapsed since={pv.running.started_at} /> : null}
-              <span className="text-xs text-muted-foreground">
-                {hours(pv.hoursTracked)} total ({hours(billableMinutes / 60)} billable, {hours(nonBillableMinutes / 60)} non-billable)
-              </span>
-            </div>
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Manual time entry</h3>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {hours(pv.hoursTracked)} total ({hours(billableMinutes / 60)} billable, {hours(nonBillableMinutes / 60)} non-billable)
+            </p>
 
-            <form onSubmit={addManualTime} className="mt-3 space-y-2 border-t pt-2.5">
+            <form onSubmit={addManualTime} className="mt-2 space-y-2 border-t pt-2.5">
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-[5rem_8.5rem_minmax(0,1fr)]">
                 <Input
                   aria-label="Manual hours"
@@ -436,7 +882,7 @@ function ProjectDetail({ data, pv }: { data: WorkspaceData; pv: ProjectView }) {
                   step={0.25}
                   value={manualHours}
                   onChange={(e) => setManualHours(e.target.value)}
-                  className="h-8 num text-xs"
+                  className="h-9 num text-xs sm:h-8"
                   placeholder="Hours"
                 />
                 <Input
@@ -444,14 +890,14 @@ function ProjectDetail({ data, pv }: { data: WorkspaceData; pv: ProjectView }) {
                   type="date"
                   value={manualDate}
                   onChange={(e) => setManualDate(e.target.value)}
-                  className="h-8 text-xs"
+                  className="h-9 text-xs sm:h-8"
                 />
                 <Input
                   aria-label="Time entry note"
                   placeholder="Note (optional)"
                   value={manualNote}
                   onChange={(e) => setManualNote(e.target.value)}
-                  className="col-span-2 h-8 text-xs sm:col-span-1"
+                  className="col-span-2 h-9 text-xs sm:col-span-1 sm:h-8"
                 />
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -459,7 +905,7 @@ function ProjectDetail({ data, pv }: { data: WorkspaceData; pv: ProjectView }) {
                   <Switch checked={manualBillable} onCheckedChange={setManualBillable} />
                   <span>{manualBillable ? "Billable" : "Non-billable"}</span>
                 </label>
-                <Button type="submit" size="xs" variant="outline">
+                <Button type="submit" size="sm" variant="outline" className="h-9 sm:h-7 sm:text-xs">
                   <Plus /> Log time
                 </Button>
               </div>
@@ -604,15 +1050,15 @@ function ProjectDetail({ data, pv }: { data: WorkspaceData; pv: ProjectView }) {
                 setTaskDue("");
               }}
             >
-              <Input aria-label="New task" placeholder="Add a task" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={240} className="col-span-2 h-8 sm:col-span-1" />
-              <Input aria-label="Estimate in hours" type="number" min={0} step={0.5} value={estimate} onChange={(e) => setEstimate(e.target.value)} className="h-8" />
-              <Input aria-label="Task due date" type="date" value={taskDue} onChange={(e) => setTaskDue(e.target.value)} className="h-8 text-xs" />
-              <Button type="submit" size="sm" variant="outline" disabled={!title.trim()} className="col-span-2 sm:col-span-1">
+              <Input aria-label="New task" placeholder="Add a task" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={240} className="col-span-2 h-9 sm:col-span-1 sm:h-8" />
+              <Input aria-label="Estimate in hours" type="number" min={0} step={0.5} value={estimate} onChange={(e) => setEstimate(e.target.value)} className="h-9 sm:h-8" />
+              <Input aria-label="Task due date" type="date" value={taskDue} onChange={(e) => setTaskDue(e.target.value)} className="h-9 text-xs sm:h-8" />
+              <Button type="submit" size="sm" variant="outline" disabled={!title.trim()} className="col-span-2 h-9 sm:col-span-1 sm:h-8">
                 Add
               </Button>
             </form>
             <p className="mt-1.5 text-[11px] text-muted-foreground">
-              Task dependencies are stored locally until the database column is added.
+              Task dependencies are stored locally until the database column is added. Circular dependencies are blocked.
             </p>
           </div>
         </div>

@@ -17,6 +17,15 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
@@ -24,10 +33,19 @@ import { Textarea } from "@/components/ui/textarea";
 import { useInsights } from "@/hooks/use-insights";
 import type { DepositRuleConfig } from "@/lib/advice";
 import { averageDaysLateForInvoices, DEFAULT_DEPOSIT_SETTINGS, loadDepositSettings } from "@/lib/advisors";
-import { day, isoDate } from "@/lib/format";
+import { day, dayYear, isoDate } from "@/lib/format";
 import { downloadInvoiceDocument, planVoidAndReissue } from "@/lib/invoice-pdf";
-import { useLocalExt } from "@/lib/local-ext";
-import { computeInvoiceTotalsMinor, formatMinor, fromMinor, mulMinor, toMinor } from "@/lib/money";
+import { updateLocalExt, useLocalExt } from "@/lib/local-ext";
+import {
+  addMinor,
+  computeInvoiceTotalsMinor,
+  currencyDecimals,
+  formatMinor,
+  fromMinor,
+  mulMinor,
+  toMinor,
+} from "@/lib/money";
+import { nextInvoiceStateAfterPayment, validatePaymentInput } from "@/lib/receivables";
 import {
   buildReminderSchedule,
   DEFAULT_REMINDER_LADDER,
@@ -71,6 +89,14 @@ function Editor({ data }: { data: WorkspaceData }) {
   return <InvoiceEditor data={data} view={view} ranked={ranked} now={now} />;
 }
 
+function PartlyPaidBadge() {
+  return (
+    <span className="inline-flex whitespace-nowrap rounded border border-warn/40 bg-warn/10 px-1.5 py-0.5 text-xs font-medium leading-none tabular-nums text-warn">
+      Partly paid
+    </span>
+  );
+}
+
 function InvoiceEditor({
   data,
   view,
@@ -85,12 +111,23 @@ function InvoiceEditor({
   const db = useDb();
   const navigate = Route.useNavigate();
   const ext = useLocalExt(data.workspace.id);
-  const currency = (data.workspace.currency || "USD").toUpperCase();
+  const inv = view.invoice;
+  const invMeta = ext.invoiceMeta[inv.id];
+  const currency = (invMeta?.currency || data.workspace.currency || "USD").toUpperCase();
+  const decimals = currencyDecimals(currency);
 
   const [ladder, setLadder] = useState<ReminderStep[]>(() => DEFAULT_REMINDER_LADDER.map((s) => ({ ...s })));
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
   const [editingStepId, setEditingStepId] = useState<string | null>(null);
   const [depositSettings, setDepositSettings] = useState(DEFAULT_DEPOSIT_SETTINGS);
+
+  const [paymentOpen, setPaymentOpen] = useState(false);
+  const [payAmount, setPayAmount] = useState("");
+  const [payDate, setPayDate] = useState(() => isoDate(new Date()));
+  const [payMethod, setPayMethod] = useState("Bank transfer");
+  const [payReference, setPayReference] = useState("");
+  const [allowOverpayment, setAllowOverpayment] = useState(false);
+  const [payError, setPayError] = useState<string | null>(null);
 
   useEffect(() => {
     setLadder(loadReminderLadder(data.workspace.id));
@@ -100,11 +137,26 @@ function InvoiceEditor({
     setDepositSettings(loadDepositSettings());
   }, []);
 
-  const inv = view.invoice;
   const items = data.invoice_items.filter((i) => i.invoice_id === inv.id).sort((a, z) => a.position - z.position);
-  const paidAmounts = data.payments.filter((p) => p.invoice_id === inv.id).map((p) => p.amount);
+  const invoicePayments = useMemo(
+    () =>
+      data.payments
+        .filter((p) => p.invoice_id === inv.id)
+        .slice()
+        .sort((a, b) => a.paid_at.localeCompare(b.paid_at)),
+    [data.payments, inv.id],
+  );
+  const paidAmounts = invoicePayments.map((p) => p.amount);
   const totals = computeInvoiceTotalsMinor(items, inv.tax_rate, paidAmounts, currency);
   const fmt = (minor: number) => formatMinor(minor, currency);
+  const isPartlyPaid = inv.status === "sent" && totals.paidMinor > 0 && totals.dueMinor > 0;
+
+  const voidedFromInvoice = invMeta?.voided_from_id
+    ? data.invoices.find((i) => i.id === invMeta.voided_from_id) ?? null
+    : null;
+  const reissuedToInvoice = invMeta?.reissued_to_id
+    ? data.invoices.find((i) => i.id === invMeta.reissued_to_id) ?? null
+    : null;
 
   const clientView = ranked.find((c) => c.client.id === inv.client_id);
   const clientInvoices = data.invoices.filter((i) => i.client_id === inv.client_id);
@@ -149,8 +201,71 @@ function InvoiceEditor({
         now,
         { pausedByLeave },
       ),
-    [ladder, inv.status, inv.due_date, inv.number, view.client?.contact_name, view.client?.name, totals.dueMinor, currency, data.workspace.name, data.workspace.payment_link, now, pausedByLeave],
+    [
+      ladder,
+      inv.status,
+      inv.due_date,
+      inv.number,
+      view.client?.contact_name,
+      view.client?.name,
+      totals.dueMinor,
+      currency,
+      data.workspace.name,
+      data.workspace.payment_link,
+      now,
+      pausedByLeave,
+    ],
   );
+
+  const paymentPreview = useMemo(() => {
+    if (!paymentOpen) return null;
+    return validatePaymentInput(payAmount, payDate, totals.dueMinor, currency, allowOverpayment);
+  }, [paymentOpen, payAmount, payDate, totals.dueMinor, currency, allowOverpayment]);
+
+  const openPaymentDialog = () => {
+    const dueMajor = fromMinor(totals.dueMinor, currency);
+    setPayAmount(dueMajor.toFixed(decimals));
+    setPayDate(isoDate(new Date()));
+    setPayMethod("Bank transfer");
+    setPayReference("");
+    setAllowOverpayment(false);
+    setPayError(null);
+    setPaymentOpen(true);
+  };
+
+  const submitPayment = (e: React.FormEvent) => {
+    e.preventDefault();
+    const result = validatePaymentInput(payAmount, payDate, totals.dueMinor, currency, allowOverpayment);
+    if (!result.ok) {
+      setPayError(result.error);
+      return;
+    }
+    const methodLabel = [payMethod.trim() || "Manual", payReference.trim()].filter(Boolean).join(" · ");
+    const inserted = db.insert("payments", {
+      invoice_id: inv.id,
+      amount: fromMinor(result.amountMinor, currency),
+      paid_at: payDate,
+      method: methodLabel,
+    });
+    updateLocalExt(data.workspace.id, (prev) => ({
+      ...prev,
+      paymentCents: {
+        ...prev.paymentCents,
+        [inserted.id]: { amount_cents: result.amountMinor, currency },
+      },
+    }));
+
+    const newPaidMinor = addMinor(totals.paidMinor, result.amountMinor);
+    const nextState = nextInvoiceStateAfterPayment(totals.totalMinor, newPaidMinor);
+    if (nextState.status === "paid") {
+      db.update("invoices", inv.id, { status: "paid", paid_at: payDate });
+      toast.success(`Recorded ${fmt(result.amountMinor)} — invoice marked paid, reminders stopped`);
+    } else {
+      db.update("invoices", inv.id, { status: "sent", paid_at: null });
+      toast.success(`Recorded partial payment of ${fmt(result.amountMinor)} — ${fmt(nextState.remainingMinor)} remaining`);
+    }
+    setPaymentOpen(false);
+  };
 
   const copyLink = async () => {
     try {
@@ -159,20 +274,6 @@ function InvoiceEditor({
     } catch {
       toast.error("Could not copy the link", { description: "Open the public page and copy its address instead." });
     }
-  };
-
-  const recordPayment = () => {
-    const today = isoDate(new Date());
-    if (totals.dueMinor > 0) {
-      db.insert("payments", {
-        invoice_id: inv.id,
-        amount: fromMinor(totals.dueMinor, currency),
-        paid_at: today,
-        method: "Manual",
-      });
-    }
-    db.update("invoices", inv.id, { status: "paid", paid_at: today });
-    toast.success("Marked as paid — reminders stopped");
   };
 
   const voidInvoiceOnly = () => {
@@ -208,6 +309,28 @@ function InvoiceEditor({
       for (const item of plan.newItems) {
         db.insert("invoice_items", { invoice_id: created.id, ...item });
       }
+      updateLocalExt(data.workspace.id, (prev) => ({
+        ...prev,
+        invoiceMeta: {
+          ...prev.invoiceMeta,
+          [plan.voidInvoiceId]: {
+            currency: prev.invoiceMeta[plan.voidInvoiceId]?.currency ?? currency,
+            discount_cents: prev.invoiceMeta[plan.voidInvoiceId]?.discount_cents ?? 0,
+            late_fee_cents: prev.invoiceMeta[plan.voidInvoiceId]?.late_fee_cents ?? 0,
+            reminders_enabled: false,
+            voided_from_id: prev.invoiceMeta[plan.voidInvoiceId]?.voided_from_id ?? null,
+            reissued_to_id: created.id,
+          },
+          [created.id]: {
+            currency,
+            discount_cents: prev.invoiceMeta[plan.voidInvoiceId]?.discount_cents ?? 0,
+            late_fee_cents: 0,
+            reminders_enabled: true,
+            voided_from_id: plan.voidInvoiceId,
+            reissued_to_id: null,
+          },
+        },
+      }));
       toast.success(`Voided ${inv.number} and created ${created.number}`);
       void navigate({ to: "/app/invoices/$invoiceId", params: { invoiceId: created.id } });
     } catch (err) {
@@ -245,7 +368,7 @@ function InvoiceEditor({
   const copyReminder = async (subject: string, body: string) => {
     try {
       await navigator.clipboard.writeText(formatReminderForClipboard({ subject, body }));
-      toast.success("Reminder email copied");
+      toast.success("Reminder draft copied");
     } catch {
       toast.error("Could not copy email", { description: "Select and copy the preview text manually." });
     }
@@ -268,15 +391,16 @@ function InvoiceEditor({
       <div className="space-y-4">
         <div className="flex flex-wrap items-center gap-2">
           <InvoiceStatus view={view} />
+          {isPartlyPaid ? <PartlyPaidBadge /> : null}
           {inv.status === "draft" ? (
             <Button size="sm" onClick={() => db.update("invoices", inv.id, { status: "sent" })} disabled={totals.subtotalMinor <= 0}>
               Mark as sent
             </Button>
           ) : null}
-          {inv.status === "sent" ? (
+          {inv.status === "sent" && totals.dueMinor > 0 ? (
             <>
-              <Button size="sm" onClick={recordPayment}>
-                Record payment of {fmt(totals.dueMinor)}
+              <Button size="sm" onClick={openPaymentDialog}>
+                Record payment
               </Button>
               {totals.paidMinor === 0 ? (
                 <>
@@ -341,11 +465,47 @@ function InvoiceEditor({
           )}
         </div>
 
-        {inv.status === "sent" ? (
+        {voidedFromInvoice ? (
+          <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-secondary/50 px-3 py-2 text-xs">
+            <span className="text-muted-foreground">
+              Reissued replacement for voided invoice{" "}
+              <span className="num font-medium text-foreground">{voidedFromInvoice.number}</span>.
+            </span>
+            <Link
+              to="/app/invoices/$invoiceId"
+              params={{ invoiceId: voidedFromInvoice.id }}
+              className="font-medium text-primary underline-offset-4 hover:underline"
+            >
+              View voided invoice
+            </Link>
+          </div>
+        ) : null}
+
+        {reissuedToInvoice ? (
+          <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-secondary/50 px-3 py-2 text-xs">
+            <span className="text-muted-foreground">
+              This invoice was voided and reissued as{" "}
+              <span className="num font-medium text-foreground">{reissuedToInvoice.number}</span>.
+            </span>
+            <Link
+              to="/app/invoices/$invoiceId"
+              params={{ invoiceId: reissuedToInvoice.id }}
+              className="font-medium text-primary underline-offset-4 hover:underline"
+            >
+              View reissued invoice
+            </Link>
+          </div>
+        ) : null}
+
+        {locked ? (
           <div role="status" className="flex items-center gap-2 rounded-lg border bg-secondary/50 px-3 py-2 text-xs text-muted-foreground">
             <Lock className="size-3.5 shrink-0" aria-hidden="true" />
             <span>
-              {totals.paidMinor > 0 ? (
+              {inv.status === "paid" ? (
+                <>This invoice is paid in full and locked for record accuracy.</>
+              ) : inv.status === "void" ? (
+                <>This invoice is void and locked. Its number stays reserved in your history.</>
+              ) : totals.paidMinor > 0 ? (
                 <>This sent invoice has recorded payments and is locked from direct editing or voiding.</>
               ) : (
                 <>
@@ -482,11 +642,55 @@ function InvoiceEditor({
             {totals.paidMinor > 0 ? (
               <>
                 <dt className="text-muted-foreground">Paid</dt>
-                <dd className="num text-right">{fmt(totals.paidMinor)}</dd>
+                <dd className="num text-right text-primary">{fmt(totals.paidMinor)}</dd>
+                <dt className="font-medium">Remaining</dt>
+                <dd className="num text-right font-medium">{fmt(totals.dueMinor)}</dd>
               </>
             ) : null}
           </dl>
         </Panel>
+
+        {inv.status !== "draft" || invoicePayments.length > 0 ? (
+          <Panel
+            title={`Payments (${invoicePayments.length})`}
+            aside={
+              inv.status === "sent" && totals.dueMinor > 0 ? (
+                <button
+                  type="button"
+                  className="text-xs font-medium text-primary underline-offset-4 hover:underline"
+                  onClick={openPaymentDialog}
+                >
+                  Record payment
+                </button>
+              ) : (
+                <span className="num">{fmt(totals.paidMinor)} paid</span>
+              )
+            }
+          >
+            {invoicePayments.length === 0 ? (
+              <p className="px-3 py-4 text-sm text-muted-foreground">
+                No payments recorded yet. Remaining balance is <span className="num font-medium text-foreground">{fmt(totals.dueMinor)}</span>.
+              </p>
+            ) : (
+              <ul className="divide-y">
+                {invoicePayments.map((p) => {
+                  const extPay = ext.paymentCents[p.id];
+                  const payCurrency = (extPay?.currency || currency).toUpperCase();
+                  const payMinor = extPay?.amount_cents ?? toMinor(p.amount, payCurrency);
+                  return (
+                    <li key={p.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-sm">
+                      <div className="min-w-0">
+                        <p className="font-medium text-foreground">{p.method || "Manual payment"}</p>
+                        <p className="num text-xs text-muted-foreground">{dayYear(p.paid_at)}</p>
+                      </div>
+                      <span className="num font-medium text-primary">{formatMinor(payMinor, payCurrency)}</span>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </Panel>
+        ) : null}
 
         <Panel title="Note to client">
           <div className="p-3">
@@ -497,16 +701,19 @@ function InvoiceEditor({
         <Panel
           title="Polite reminder ladder"
           aside={
-            <button
-              type="button"
-              className="text-xs underline-offset-4 hover:underline"
-              onClick={() => {
-                updateLadder(DEFAULT_REMINDER_LADDER.map((s) => ({ ...s })));
-                toast.success("Reminder templates reset to defaults");
-              }}
-            >
-              Reset defaults
-            </button>
+            <>
+              <span className="text-[0.6875rem] text-muted-foreground">Draft preview only — email is not sent automatically</span>
+              <button
+                type="button"
+                className="text-xs underline-offset-4 hover:underline"
+                onClick={() => {
+                  updateLadder(DEFAULT_REMINDER_LADDER.map((s) => ({ ...s })));
+                  toast.success("Reminder templates reset to defaults");
+                }}
+              >
+                Reset defaults
+              </button>
+            </>
           }
         >
           {!schedule.active && schedule.stoppedReason ? (
@@ -526,7 +733,7 @@ function InvoiceEditor({
                     : item.state === "due"
                       ? "Due today"
                       : item.state === "past"
-                        ? "Ready to send"
+                        ? "Ready to copy"
                         : "Upcoming";
               return (
                 <li key={item.step.id} className={cn("space-y-2 px-3 py-2.5", selected && "bg-accent/30")}>
@@ -563,7 +770,7 @@ function InvoiceEditor({
                         {editing ? "Done" : "Edit"}
                       </Button>
                       <Button variant="outline" size="xs" onClick={() => void copyReminder(item.subject, item.body)}>
-                        <Copy /> Copy email
+                        <Copy /> Copy draft
                       </Button>
                     </div>
                   </div>
@@ -616,7 +823,9 @@ function InvoiceEditor({
                   <Mail className="size-3.5" aria-hidden="true" />
                   Preview: {activePreview.step.label}
                 </p>
-                <span className="text-[0.6875rem] text-muted-foreground">Copy and send manually — auto-stops on payment.</span>
+                <span className="text-[0.6875rem] text-muted-foreground">
+                  Draft preview only — email is not sent automatically. Auto-stops on payment.
+                </span>
               </div>
               <p className="text-xs">
                 <span className="text-muted-foreground">Subject: </span>
@@ -641,6 +850,145 @@ function InvoiceEditor({
             <Trash2 /> Delete draft
           </Button>
         ) : null}
+
+        <Dialog open={paymentOpen} onOpenChange={setPaymentOpen}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Record payment for {inv.number}</DialogTitle>
+              <DialogDescription>
+                Supports partial payments. Total <span className="num font-medium text-foreground">{fmt(totals.totalMinor)}</span>
+                {totals.paidMinor > 0 ? (
+                  <>
+                    {" "}· Paid <span className="num font-medium text-foreground">{fmt(totals.paidMinor)}</span>
+                  </>
+                ) : null}{" "}
+                · Remaining <span className="num font-medium text-foreground">{fmt(totals.dueMinor)}</span>.
+              </DialogDescription>
+            </DialogHeader>
+            <form onSubmit={submitPayment} className="space-y-4">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <Label htmlFor="pay-amount">Amount ({currency})</Label>
+                  <div className="flex items-center gap-1.5">
+                    {totals.dueMinor >= 2 ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={() => {
+                          const half = Math.round(totals.dueMinor / 2);
+                          setPayAmount(fromMinor(half, currency).toFixed(decimals));
+                          setPayError(null);
+                        }}
+                      >
+                        50%
+                      </Button>
+                    ) : null}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={() => {
+                        setPayAmount(fromMinor(totals.dueMinor, currency).toFixed(decimals));
+                        setPayError(null);
+                      }}
+                    >
+                      Full balance
+                    </Button>
+                  </div>
+                </div>
+                <Input
+                  id="pay-amount"
+                  type="number"
+                  min="0"
+                  step={decimals === 0 ? "1" : decimals === 3 ? "0.001" : "0.01"}
+                  value={payAmount}
+                  onChange={(e) => {
+                    setPayAmount(e.target.value);
+                    setPayError(null);
+                  }}
+                  className="num"
+                />
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="pay-date">Paid date</Label>
+                  <Input
+                    id="pay-date"
+                    type="date"
+                    value={payDate}
+                    onChange={(e) => {
+                      setPayDate(e.target.value);
+                      setPayError(null);
+                    }}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="pay-method">Method</Label>
+                  <Input
+                    id="pay-method"
+                    value={payMethod}
+                    maxLength={60}
+                    placeholder="Bank transfer, ACH, Check"
+                    onChange={(e) => setPayMethod(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="pay-ref">Reference / note (optional)</Label>
+                <Input
+                  id="pay-ref"
+                  value={payReference}
+                  maxLength={120}
+                  placeholder="Transaction ID, check #, or note"
+                  onChange={(e) => setPayReference(e.target.value)}
+                />
+              </div>
+
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+                <input
+                  type="checkbox"
+                  checked={allowOverpayment}
+                  onChange={(e) => {
+                    setAllowOverpayment(e.target.checked);
+                    setPayError(null);
+                  }}
+                  className="size-4 rounded border-input accent-primary"
+                />
+                Allow overpayment (exceeds remaining {fmt(totals.dueMinor)})
+              </label>
+
+              {payError ? (
+                <p role="alert" className="text-xs text-destructive">
+                  {payError}
+                </p>
+              ) : paymentPreview?.ok ? (
+                <div role="status" className="rounded-md border bg-secondary/40 px-3 py-2 text-xs text-muted-foreground">
+                  <p>
+                    Remaining after this payment:{" "}
+                    <span className="num font-medium text-foreground">{fmt(paymentPreview.remainingAfterMinor)}</span>
+                  </p>
+                  <p className="mt-0.5">
+                    {paymentPreview.marksPaid
+                      ? "This will mark the invoice as Paid and stop all reminders."
+                      : "This invoice will stay Sent with a Partly paid badge. Reminders continue for the remaining balance."}
+                  </p>
+                </div>
+              ) : null}
+
+              <DialogFooter className="gap-2 sm:gap-0">
+                <Button type="button" variant="outline" onClick={() => setPaymentOpen(false)}>
+                  Cancel
+                </Button>
+                <Button type="submit">
+                  Save payment
+                </Button>
+              </DialogFooter>
+            </form>
+          </DialogContent>
+        </Dialog>
       </div>
     </Page>
   );

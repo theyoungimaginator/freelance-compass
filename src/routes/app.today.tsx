@@ -1,8 +1,8 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { Copy, ExternalLink, Mail } from "lucide-react";
+import { AlertTriangle, Copy, ExternalLink, Mail } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { EmptyState, NothingYet, Page, Panel, Stat, TierBadge, Trend, WorkspaceGate } from "@/components/bits";
+import { EmptyState, NothingYet, Page, Panel, WorkspaceGate } from "@/components/bits";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -10,11 +10,19 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { useInsights } from "@/hooks/use-insights";
+import {
+  buildActionQueue,
+  hasScoreHistory,
+  summarizeCurrencyMinor,
+  type ActionFilter,
+  type ActionItem,
+} from "@/lib/action-queue";
 import { clientAction, invoiceAction, weakestFactor } from "@/lib/advice";
+import { computeForecast, DEFAULT_STAGE_PROBABILITIES, loadStageProbabilities } from "@/lib/forecast";
 import { day, isoDate, plural } from "@/lib/format";
 import { useLocalExt } from "@/lib/local-ext";
 import type { InvoiceView } from "@/lib/metrics";
-import { formatMajor, formatMinor } from "@/lib/money";
+import { formatMinor } from "@/lib/money";
 import {
   buildReminderSchedule,
   DEFAULT_REMINDER_LADDER,
@@ -24,124 +32,229 @@ import {
 } from "@/lib/reminders";
 import { useDb } from "@/lib/store";
 import type { WorkspaceData } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/app/today")({
   head: () => ({ meta: [{ title: "Today · ClientRank" }] }),
   component: () => (
-    <Page title="Today" description="What needs you now, with one suggested action each.">
+    <Page title="Today" description="What needs you now, prioritised with one clear action each.">
       <WorkspaceGate>{(data) => <Today data={data} />}</WorkspaceGate>
     </Page>
   ),
 });
 
-const sum = (ns: number[]) => ns.reduce((a, b) => a + b, 0);
-
 function Today({ data }: { data: WorkspaceData }) {
-  const { invoices, ranked, now } = useInsights(data);
+  const { invoices, projects, ranked, now } = useInsights(data);
   const currency = (data.workspace.currency || "USD").toUpperCase();
   const [ladder, setLadder] = useState<ReminderStep[]>(() => DEFAULT_REMINDER_LADDER.map((s) => ({ ...s })));
+  const [stageProbs, setStageProbs] = useState(() => ({ ...DEFAULT_STAGE_PROBABILITIES }));
   const [draftTarget, setDraftTarget] = useState<InvoiceView | null>(null);
+  const [filter, setFilter] = useState<ActionFilter>("all");
 
   useEffect(() => {
     setLadder(loadReminderLadder(data.workspace.id));
+    setStageProbs(loadStageProbabilities(data.workspace.id));
   }, [data.workspace.id]);
+
+  const forecast = useMemo(
+    () =>
+      computeForecast(data, projects, now, {
+        stageProbabilities: stageProbs,
+        useStageProbabilities: true,
+      }),
+    [data, projects, now, stageProbs],
+  );
+
+  const scoreHistoryPresent = useMemo(() => hasScoreHistory(data), [data]);
+
+  const overdue = useMemo(
+    () => invoices.filter((v) => v.overdueDays > 0 && v.dueCents > 0),
+    [invoices],
+  );
+  const dueSoon = useMemo(
+    () => invoices.filter((v) => v.dueInDays !== null && v.dueInDays >= 0 && v.dueInDays <= 7 && v.dueCents > 0),
+    [invoices],
+  );
+  const waitingLong = useMemo(
+    () => projects.filter((pv) => Boolean(pv.openWaiting) && pv.project.status !== "done" && pv.waitingDays >= 5),
+    [projects],
+  );
+  const allWaitingCount = useMemo(
+    () => projects.filter((pv) => Boolean(pv.openWaiting) && pv.project.status !== "done").length,
+    [projects],
+  );
+
+  const overdueTotals = useMemo(
+    () => summarizeCurrencyMinor(overdue.map((v) => ({ amountMinor: v.dueCents, currency: v.currency })), currency),
+    [overdue, currency],
+  );
+  const dueSoonTotals = useMemo(
+    () => summarizeCurrencyMinor(dueSoon.map((v) => ({ amountMinor: v.dueCents, currency: v.currency })), currency),
+    [dueSoon, currency],
+  );
+
+  const queue = useMemo(
+    () =>
+      buildActionQueue({
+        invoices,
+        projects,
+        ranked,
+        forecast,
+        scoreHistoryPresent,
+        formatWeekDate: day,
+        formatDueDate: day,
+        invoiceActionText: invoiceAction,
+        clientActionText: clientAction,
+        weakestFactorLabel: (v) => {
+          const w = weakestFactor(v);
+          return w ? `${w.label.toLowerCase()} (${Math.round(w.value)})` : null;
+        },
+      }),
+    [invoices, projects, ranked, forecast, scoreHistoryPresent],
+  );
+
+  const visibleQueue = useMemo(
+    () => (filter === "all" ? queue : queue.filter((item) => item.filter === filter)),
+    [queue, filter],
+  );
 
   if (data.clients.length === 0) return <NothingYet data={data} what="clients" />;
 
-  const overdue = invoices.filter((v) => v.overdueDays > 0).sort((a, z) => z.overdueDays - a.overdueDays);
-  const dueSoon = invoices
-    .filter((v) => v.dueInDays !== null && v.dueInDays <= 7)
-    .sort((a, z) => (a.dueInDays ?? 0) - (z.dueInDays ?? 0));
-  const dropped = ranked.filter((v) => v.trend !== null && v.trend <= -5).sort((a, z) => (a.trend ?? 0) - (z.trend ?? 0));
+  const toggleFilter = (next: Exclude<ActionFilter, "all">) => {
+    setFilter((prev) => (prev === next ? "all" : next));
+  };
+
+  const hasMixedCurrencies = overdueTotals.mixed || dueSoonTotals.mixed;
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat
-          label="Overdue"
-          value={formatMajor(sum(overdue.map((v) => v.due)), currency, { decimals: false })}
-          note={plural(overdue.length, "invoice")}
-          tone={overdue.length ? "bad" : "good"}
+      {/* Compact clickable summary strip */}
+      <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4" role="group" aria-label="Filter action queue">
+        <SummaryTile
+          label="Money overdue"
+          value={overdueTotals.label}
+          note={
+            overdueTotals.mixed
+              ? `${plural(overdue.length, "invoice")} · mixed currencies`
+              : plural(overdue.length, "invoice")
+          }
+          tone={overdue.length > 0 ? "bad" : "good"}
+          active={filter === "overdue"}
+          onClick={() => toggleFilter("overdue")}
         />
-        <Stat
-          label="Due this week"
-          value={formatMajor(sum(dueSoon.map((v) => v.due)), currency, { decimals: false })}
-          note={plural(dueSoon.length, "invoice")}
+        <SummaryTile
+          label="Invoices due this week"
+          value={dueSoonTotals.label}
+          note={
+            dueSoonTotals.mixed
+              ? `${plural(dueSoon.length, "invoice")} · mixed currencies`
+              : `${plural(dueSoon.length, "invoice")} due in 7d`
+          }
+          tone={dueSoon.length > 0 ? "warn" : undefined}
+          active={filter === "due_soon"}
+          onClick={() => toggleFilter("due_soon")}
         />
-        <Stat
-          label="Owed in total"
-          value={formatMajor(sum(invoices.map((v) => v.due)), currency, { decimals: false })}
-          note="All sent, unpaid invoices"
+        <SummaryTile
+          label="Waiting on client"
+          value={String(allWaitingCount)}
+          note={
+            waitingLong.length > 0
+              ? `${waitingLong.length} paused 5+ working d`
+              : "None paused 5+ working d"
+          }
+          tone={waitingLong.length > 0 ? "warn" : undefined}
+          active={filter === "waiting"}
+          onClick={() => toggleFilter("waiting")}
         />
-        <Stat
-          label="Scores dropping"
-          value={String(dropped.length)}
-          note="Down 5 or more in four weeks"
-          tone={dropped.length ? "warn" : "good"}
+        <SummaryTile
+          label="Low forecast weeks"
+          value={String(forecast.radarLowWeeks.length)}
+          note={`Weeks 3–8 under ${forecast.minCapacityPct}%`}
+          tone={forecast.radarLowWeeks.length > 0 ? "warn" : "good"}
+          active={filter === "low_week"}
+          onClick={() => toggleFilter("low_week")}
         />
       </div>
 
-      <Panel title="Money overdue">
-        {overdue.length === 0 ? (
-          <EmptyState title="Nothing overdue" body="Every sent invoice is still inside its payment terms." />
+      {hasMixedCurrencies ? (
+        <div role="status" className="flex items-start gap-2 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">
+          <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+          <span>
+            Mixed currencies detected across unpaid invoices — totals are shown separately by currency and are never summed together.
+          </span>
+        </div>
+      ) : null}
+
+      <Panel
+        title="Do these next"
+        aside={
+          <div className="flex items-center gap-2">
+            {filter !== "all" ? (
+              <Button type="button" variant="ghost" size="xs" onClick={() => setFilter("all")}>
+                Show all ({queue.length})
+              </Button>
+            ) : (
+              <span>{plural(queue.length, "item")}</span>
+            )}
+          </div>
+        }
+      >
+        {visibleQueue.length === 0 ? (
+          <EmptyState
+            title={filter === "all" ? "All clear for today" : "Nothing in this filter"}
+            body={
+              filter === "all"
+                ? "No overdue invoices, upcoming 7-day due dates, stalled client waits, score drops, or low forecast weeks right now."
+                : "Try showing all items to view other priorities."
+            }
+            action={
+              filter !== "all" ? (
+                <Button type="button" variant="outline" size="sm" onClick={() => setFilter("all")}>
+                  Show all items
+                </Button>
+              ) : (
+                <div className="flex flex-wrap justify-center gap-2">
+                  <Button asChild variant="outline" size="sm">
+                    <Link to="/app/projects">Check projects</Link>
+                  </Button>
+                  <Button asChild variant="outline" size="sm">
+                    <Link to="/app/forecast">Review forecast</Link>
+                  </Button>
+                </div>
+              )
+            }
+          />
         ) : (
           <ul className="divide-y">
-            {overdue.map((v) => (
-              <InvoiceRow
-                key={v.invoice.id}
-                view={v}
-                meta={`${v.overdueDays} days overdue`}
-                bad
-                onRemind={() => setDraftTarget(v)}
-              />
+            {visibleQueue.map((item) => (
+              <ActionQueueRow key={item.id} item={item} onDraftReminder={setDraftTarget} />
             ))}
           </ul>
         )}
       </Panel>
 
-      <Panel title="Invoices due this week">
-        {dueSoon.length === 0 ? (
-          <EmptyState title="No invoices due in the next 7 days" />
+      {/* Compact score-drop status & honest score history disclosure */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card px-3 py-2 text-xs">
+        <span className="font-medium text-foreground">Clients whose score dropped</span>
+        {!scoreHistoryPresent ? (
+          <span className="text-muted-foreground">
+            No score history yet — alerts appear once snapshots accumulate over 4 weeks.
+          </span>
         ) : (
-          <ul className="divide-y">
-            {dueSoon.map((v) => (
-              <InvoiceRow
-                key={v.invoice.id}
-                view={v}
-                meta={v.dueInDays === 0 ? "Due today" : `Due ${day(v.invoice.due_date)} · in ${plural(v.dueInDays ?? 0, "day")}`}
-              />
-            ))}
-          </ul>
+          <button
+            type="button"
+            className="text-primary hover:underline"
+            onClick={() => toggleFilter("score_drop")}
+          >
+            {(() => {
+              const count = queue.filter((i) => i.kind === "score_drop").length;
+              return count === 0
+                ? "None down 5+ points in 4 weeks"
+                : `${count} down 5+ points — filter queue`;
+            })()}
+          </button>
         )}
-      </Panel>
-
-      <Panel title="Clients whose score dropped">
-        {dropped.length === 0 ? (
-          <EmptyState title="No scores dropped" body="No client is down 5 points or more against four weeks ago." />
-        ) : (
-          <ul className="divide-y">
-            {dropped.map((v) => {
-              const weak = weakestFactor(v);
-              return (
-                <li key={v.client.id} className="grid gap-x-4 gap-y-1 px-3 py-2.5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] sm:items-center">
-                  <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-                    <Link to="/app/clients/$clientId" params={{ clientId: v.client.id }} className="truncate font-medium hover:underline">
-                      {v.client.name}
-                    </Link>
-                    <span className="num">{v.score === null ? "—" : Math.round(v.score)}</span>
-                    <TierBadge tier={v.tier} />
-                    <Trend value={v.trend} />
-                  </div>
-                  <p className="min-w-0 text-muted-foreground">
-                    {weak ? <span>Weakest: {weak.label.toLowerCase()} ({Math.round(weak.value)}). </span> : null}
-                    <span className="text-foreground">{clientAction(v)}</span>
-                  </p>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </Panel>
+      </div>
 
       <ReminderPreviewDialog
         data={data}
@@ -154,35 +267,101 @@ function Today({ data }: { data: WorkspaceData }) {
   );
 }
 
-function InvoiceRow({
-  view,
-  meta,
-  bad,
-  onRemind,
+function SummaryTile({
+  label,
+  value,
+  note,
+  tone,
+  active,
+  onClick,
 }: {
-  view: InvoiceView;
-  meta: string;
-  bad?: boolean;
-  onRemind?: () => void;
+  label: string;
+  value: string;
+  note: string;
+  tone?: "bad" | "warn" | "good" | undefined;
+  active: boolean;
+  onClick: () => void;
 }) {
   return (
-    <li className="grid gap-x-4 gap-y-1 px-3 py-2.5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] sm:items-center">
-      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-baseline gap-3">
-        <div className="min-w-0">
-          <Link to="/app/invoices/$invoiceId" params={{ invoiceId: view.invoice.id }} className="block truncate font-medium hover:underline">
-            {view.client?.name ?? "Unknown client"}
-          </Link>
-          <span className={bad ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
-            {view.invoice.number} · {meta}
-          </span>
-        </div>
-        <span className="num shrink-0 font-medium">{formatMinor(view.dueCents, view.currency, { decimals: false })}</span>
+    <button
+      type="button"
+      aria-pressed={active}
+      onClick={onClick}
+      className={cn(
+        "rounded-lg border bg-card px-3 py-2.5 text-left transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        active && "border-primary bg-primary/5 ring-1 ring-primary",
+      )}
+    >
+      <div className="text-xs text-muted-foreground">{label}</div>
+      <div
+        className={cn(
+          "num mt-0.5 truncate text-lg font-medium sm:text-xl",
+          tone === "bad" && "text-destructive",
+          tone === "warn" && "text-warn",
+          tone === "good" && "text-primary",
+        )}
+      >
+        {value}
       </div>
-      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
-        <p className="min-w-0">{invoiceAction(view)}</p>
-        {onRemind ? (
-          <Button variant="outline" size="xs" className="shrink-0" onClick={onRemind}>
-            <Mail /> Draft reminder
+      <div className="mt-0.5 truncate text-xs text-muted-foreground">{note}</div>
+    </button>
+  );
+}
+
+function ActionQueueRow({
+  item,
+  onDraftReminder,
+}: {
+  item: ActionItem;
+  onDraftReminder: (v: InvoiceView) => void;
+}) {
+  return (
+    <li className="flex flex-col gap-2 px-3 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+      <div className="min-w-0 flex-1 space-y-0.5">
+        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+          <span className="font-medium text-foreground">{item.title}</span>
+          <span className="text-xs text-muted-foreground">{item.subtitle}</span>
+        </div>
+        <p className="text-sm text-foreground/90">{item.reason}</p>
+        <p
+          className={cn(
+            "text-xs",
+            item.tone === "bad"
+              ? "text-destructive"
+              : item.tone === "warn"
+                ? "text-warn"
+                : "text-muted-foreground",
+          )}
+        >
+          {item.dateLabel}
+        </p>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3 sm:shrink-0 sm:flex-nowrap sm:justify-end">
+        <span className="num text-sm font-medium text-foreground">{item.stake}</span>
+        {item.invoiceView ? (
+          <Button type="button" variant="outline" size="sm" onClick={() => onDraftReminder(item.invoiceView!)}>
+            <Mail /> {item.actionLabel}
+          </Button>
+        ) : item.link ? (
+          <Button asChild variant="outline" size="sm">
+            {item.link.to === "/app/invoices/$invoiceId" ? (
+              <Link to={item.link.to} params={item.link.params}>
+                {item.actionLabel}
+              </Link>
+            ) : item.link.to === "/app/clients/$clientId" ? (
+              <Link to={item.link.to} params={item.link.params}>
+                {item.actionLabel}
+              </Link>
+            ) : item.link.to === "/app/projects" ? (
+              <Link to={item.link.to} search={item.link.search}>
+                {item.actionLabel}
+              </Link>
+            ) : (
+              <Link to={item.link.to} hash={item.link.hash}>
+                {item.actionLabel}
+              </Link>
+            )}
           </Button>
         ) : null}
       </div>
@@ -259,23 +438,23 @@ function ReminderPreviewDialog({
   const copyEmail = async () => {
     try {
       await navigator.clipboard.writeText(formatReminderForClipboard({ subject, body }));
-      toast.success("Reminder email copied");
+      toast.success("Reminder draft copied");
     } catch {
-      toast.error("Could not copy email", { description: "Select and copy the message text manually." });
+      toast.error("Could not copy draft", { description: "Select and copy the message text manually." });
     }
   };
 
-  const logSent = () => {
+  const recordDraftPrepared = () => {
     if (!view) return;
     db.insert("interactions", {
       client_id: view.invoice.client_id,
-      kind: "email",
-      label: `Reminder sent for ${view.invoice.number}`,
+      kind: "note",
+      label: `Reminder draft prepared for ${view.invoice.number}`,
       severity: null,
       occurred_at: new Date().toISOString(),
       note: subject.trim() || null,
     });
-    toast.success("Logged reminder sent");
+    toast.success("Recorded note: reminder draft prepared");
     onClose();
   };
 
@@ -288,7 +467,7 @@ function ReminderPreviewDialog({
         <DialogHeader>
           <DialogTitle>Reminder preview · {view?.invoice.number}</DialogTitle>
           <DialogDescription>
-            Review and edit before sending. ClientRank never sends emails automatically.
+            Copy/open draft — email is not sent automatically.
           </DialogDescription>
         </DialogHeader>
 
@@ -337,7 +516,7 @@ function ReminderPreviewDialog({
         <DialogFooter className="flex-wrap gap-2 sm:justify-between">
           <div className="flex flex-wrap items-center gap-2">
             <Button type="button" variant="outline" size="sm" onClick={() => void copyEmail()}>
-              <Copy /> Copy email
+              <Copy /> Copy draft
             </Button>
             <Button asChild type="button" variant="outline" size="sm">
               <a href={mailtoHref}>
@@ -345,8 +524,8 @@ function ReminderPreviewDialog({
               </a>
             </Button>
           </div>
-          <Button type="button" size="sm" onClick={logSent}>
-            Log reminder sent
+          <Button type="button" size="sm" variant="secondary" onClick={recordDraftPrepared}>
+            Record draft prepared
           </Button>
         </DialogFooter>
       </DialogContent>
