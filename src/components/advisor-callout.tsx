@@ -98,10 +98,10 @@ export function AdvisorCallout({
             <div className="grid grid-cols-2 gap-2">
               {(
                 [
-                  ["keep", "Keep & grow"],
-                  ["improve", "Improve"],
-                  ["raise", "Raise price"],
-                  ["let_go", "Let go"],
+                  ["keep", "Grow"],
+                  ["improve", "Watch"],
+                  ["raise", "Reprice"],
+                  ["let_go", "Exit review"],
                   ["none", "New client"],
                   ["lateAddPct", "Late surcharge"],
                 ] as const

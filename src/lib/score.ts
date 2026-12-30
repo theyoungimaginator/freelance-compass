@@ -77,15 +77,15 @@ export interface Tier {
 
 /**
  * Tiers use the unrounded score:
- * 75–100 Keep and grow | 50–<75 Improve | 25–<50 Raise price | 0–<25 Let go.
- * Under 50% confidence: "Not enough data", no tier.
+ * 75–100 Grow | 50–<75 Watch | 25–<50 Reprice | 0–<25 Exit review.
+ * Under 50% confidence: "Needs data", no tier.
  */
 export function tierFor(score: number | null, confidence = 1): Tier {
-  if (score === null || confidence < 0.5) return { key: "none", label: "Not enough data" };
-  if (score >= 75) return { key: "keep", label: "Keep and grow" };
-  if (score >= 50) return { key: "improve", label: "Improve" };
-  if (score >= 25) return { key: "raise", label: "Raise price" };
-  return { key: "let_go", label: "Let go" };
+  if (score === null || confidence < 0.5) return { key: "none", label: "Needs data" };
+  if (score >= 75) return { key: "keep", label: "Grow" };
+  if (score >= 50) return { key: "improve", label: "Watch" };
+  if (score >= 25) return { key: "raise", label: "Reprice" };
+  return { key: "let_go", label: "Exit review" };
 }
 
 export type PresetKey = "balanced" | "cash_now" | "peace_of_mind" | "grow_revenue";

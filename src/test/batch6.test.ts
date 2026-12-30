@@ -326,7 +326,8 @@ describe("Burnout Meter (SPEC 3k)", () => {
     );
     expect(allThreeAbove.flagged).toBe(true);
     expect(allThreeAbove.disclaimer).toMatch(/no health or medical claims/i);
-    expect(allThreeAbove.visibilityNote).toMatch(/private/i);
+    expect(allThreeAbove.visibilityNote).toMatch(/shared across workspace members/i);
+    expect(allThreeAbove.visibilityNote).toMatch(/Never shown to clients/i);
     expect(allThreeAbove.suggestions.length).toBeGreaterThan(0);
   });
 });
@@ -365,6 +366,8 @@ describe("Case Study Builder (SPEC 3l)", () => {
     expect(publicText).not.toContain("INTERNAL");
     expect(publicText).not.toContain("Discounted");
     expect(publicText).not.toContain("stressful");
+    expect(publicText).not.toContain("$[rate removed]");
+    expect(publicText).not.toContain("$[figure removed]");
     expect(draft.strippedFields).toEqual(
       expect.arrayContaining([
         "Hourly rate",

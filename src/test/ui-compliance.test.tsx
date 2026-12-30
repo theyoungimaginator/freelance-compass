@@ -415,17 +415,17 @@ describe("Loading, empty, and error states across screens", () => {
     cleanup();
 
     await renderAt("/cs/nonexistent-token", empty);
-    expect(await screen.findByText("Case study not found")).toBeInTheDocument();
+    expect(await screen.findByText("Case study approval links are unavailable")).toBeInTheDocument();
   });
 });
 
 describe("Client score tiers show BOTH text label and semantic colour", () => {
   const tiers: [Tier, string][] = [
-    [{ key: "keep", label: "Keep and grow" }, "text-primary"],
-    [{ key: "improve", label: "Improve" }, "text-foreground"],
-    [{ key: "raise", label: "Raise price" }, "text-warn"],
-    [{ key: "let_go", label: "Let go" }, "text-destructive"],
-    [{ key: "none", label: "Not enough data" }, "text-muted-foreground"],
+    [{ key: "keep", label: "Grow" }, "text-primary"],
+    [{ key: "improve", label: "Watch" }, "text-foreground"],
+    [{ key: "raise", label: "Reprice" }, "text-warn"],
+    [{ key: "let_go", label: "Exit review" }, "text-destructive"],
+    [{ key: "none", label: "Needs data" }, "text-muted-foreground"],
   ];
 
   it.each(tiers)("renders TierBadge %s with semantic colour class %s", (tier, expectedClass) => {
@@ -438,7 +438,7 @@ describe("Client score tiers show BOTH text label and semantic colour", () => {
 
   it("renders tier badges with both label and semantic colour in Clients table", async () => {
     const sample = buildSample(new Date());
-    // Ensure at least one client reaches >= 75 ("Keep and grow") in addition to Improve / Raise price / Not enough data.
+    // Ensure at least one client reaches >= 75 ("Grow") in addition to Watch / Reprice / Needs data.
     sample.payments.push({
       id: "pay-boost",
       workspace_id: sample.workspace.id,
@@ -449,12 +449,12 @@ describe("Client score tiers show BOTH text label and semantic colour", () => {
     });
 
     await renderAt("/app/clients", sample);
-    const keepBadge = await screen.findByText("Keep and grow");
+    const keepBadge = await screen.findByText("Grow");
     expect(keepBadge.className).toContain("text-primary");
-    const improveBadges = screen.getAllByText("Improve");
-    expect(improveBadges.length).toBeGreaterThan(0);
-    expect(improveBadges[0]!.className).toContain("text-foreground");
-    const newBadges = screen.getAllByText("Not enough data");
+    const watchBadges = screen.getAllByText("Watch");
+    expect(watchBadges.length).toBeGreaterThan(0);
+    expect(watchBadges[0]!.className).toContain("text-foreground");
+    const newBadges = screen.getAllByText("Needs data");
     expect(newBadges.length).toBeGreaterThan(0);
     expect(newBadges[0]!.className).toContain("text-muted-foreground");
   });
@@ -588,7 +588,7 @@ describe("Gate 2 regressions (leave-paused reminders, case study approval gate, 
     expect(schedule.items.every((item) => item.state === "stopped")).toBe(true);
   });
 
-  it("enforces genuine /cs/$token client approval in Tools Case studies tab with no self-approval button", async () => {
+  it("disables Case Study external share and publish actions until server-backed approval links exist", async () => {
     setToolsFlag(true);
     await renderAt("/app/tools");
 
@@ -599,12 +599,10 @@ describe("Gate 2 regressions (leave-paused reminders, case study approval gate, 
     const generateBtn = await screen.findByRole("button", { name: /Generate stripped preview/i });
     fireEvent.click(generateBtn);
 
-    const requestLinkBtn = await screen.findByRole("button", { name: /Request client approval link/i });
-    fireEvent.click(requestLinkBtn);
-
-    expect(await screen.findByText(/Client approval is required before publishing/i)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Mark client approved/i })).toBeNull();
+    expect(await screen.findByText(/Coming soon — requires server-backed approval links/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Share approval link/i })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Publish" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: /Mark client approved/i })).toBeNull();
   });
 
   it("hydrates localExt weights (w_headache, w_speed, w_referrals) on /app/clients and re-ranks on score_settings updates", async () => {

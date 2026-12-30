@@ -102,8 +102,10 @@ export function isOnLeaveOnDate(
 
 function interpolate(template: string, ctx: ReminderRenderContext): string {
   const currency = (ctx.currency || "USD").toUpperCase();
-  const paymentLine = ctx.paymentLink?.startsWith("https://")
-    ? `You can view or pay online here: ${ctx.paymentLink}\n\n`
+  const trimmedLink = ctx.paymentLink?.trim() ?? "";
+  const safePaymentLink = trimmedLink.startsWith("https://") ? trimmedLink : null;
+  const paymentLine = safePaymentLink
+    ? `You can view or pay online here: ${safePaymentLink}\n\n`
     : "";
   return template
     .replaceAll("{{client_name}}", ctx.clientName || "there")
@@ -112,7 +114,7 @@ function interpolate(template: string, ctx: ReminderRenderContext): string {
     .replaceAll("{{due_date}}", dayYear(ctx.dueDate))
     .replaceAll("{{from_name}}", ctx.fromName)
     .replaceAll("{{payment_line}}", paymentLine)
-    .replaceAll("{{payment_link}}", ctx.paymentLink ?? "");
+    .replaceAll("{{payment_link}}", safePaymentLink ?? "");
 }
 
 export function buildReminderSchedule(

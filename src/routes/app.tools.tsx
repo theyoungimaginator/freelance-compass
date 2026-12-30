@@ -4,15 +4,13 @@ import {
   AlertTriangle,
   Check,
   Copy,
-  ExternalLink,
   FileWarning,
   Lock,
   Plus,
-  RefreshCw,
   Trash2,
   Upload,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { EmptyState, Page, Panel, Stat, TierBadge, WorkspaceGate } from "@/components/bits";
 import { Button } from "@/components/ui/button";
@@ -26,9 +24,7 @@ import { setToolsFlag, useToolsFlag } from "@/lib/flags";
 import { day, hours, isoDate, money, money2 } from "@/lib/format";
 import {
   getPrivateBurnout,
-  getPublicCaseStudy,
   savePrivateBurnout,
-  savePublicCaseStudy,
   updateLocalExt,
   useLocalExt,
   type BurnoutEntry,
@@ -40,20 +36,15 @@ import {
   assessBurnout,
   buildCaseStudyDraft,
   buildWeeklyWorkloadFromData,
-  canPublishCaseStudy,
   draftPriceRiseNotice,
   extractContractFileText,
   findCheapestRoute,
   paymentFeesFromRows,
   planIncomeGoal,
   planVacation,
-  publishCaseStudy,
-  recordClientApproval,
-  requestClientApproval,
   simulatePriceRise,
   stripPrivateText,
   summarizePaymentFees,
-  unpublishCaseStudy,
   type CaseStudyDraft,
   type DeadlineItem,
   type FeeRoute,
@@ -1607,9 +1598,9 @@ function BurnoutTool({ data, now }: { data: WorkspaceData; now: Date }) {
         <Lock className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
         <div>
           <strong className="font-semibold">
-            Private to you — never visible to agency admins.
+            Workspace-shared logs notice.
           </strong>{" "}
-          {assessment.disclaimer} Stored only in your browser for your account.
+          {assessment.visibilityNote} {assessment.disclaimer}
         </div>
       </div>
 
@@ -1725,7 +1716,6 @@ function CaseStudyTool({
   insights: ReturnType<typeof computeInsights>;
 }) {
   const db = useDb();
-  const ext = useLocalExt(data.workspace.id);
   const projects = data.projects;
   const [selectedProjectId, setSelectedProjectId] = useState(
     projects.find((p) => p.status === "done")?.id ?? projects[0]?.id ?? "",
@@ -1734,7 +1724,6 @@ function CaseStudyTool({
   const [approach, setApproach] = useState("");
   const [outcome, setOutcome] = useState("");
   const [draft, setDraft] = useState<CaseStudyDraft | null>(null);
-  const [savedStudyId, setSavedStudyId] = useState<string | null>(null);
 
   const selectedProject = projects.find((p) => p.id === selectedProjectId);
   const selectedClient = selectedProject
@@ -1742,60 +1731,13 @@ function CaseStudyTool({
     : undefined;
   const selectedPv = insights.projects.find((p) => p.project.id === selectedProjectId);
 
-  const toSanitizedSnapshot = useCallback(
-    (studyId: string, token: string, studyDraft: CaseStudyDraft, status: "draft" | "approved" | "published") => ({
-      id: studyId,
-      share_token: token,
-      title: studyDraft.title,
-      client_name: studyDraft.clientDisplayName,
-      project_name: selectedProject?.name
-        ? stripPrivateText(selectedProject.name).cleaned || studyDraft.title
-        : studyDraft.title,
-      summary: studyDraft.timelineLabel,
-      challenge: studyDraft.challenge,
-      approach: studyDraft.approach,
-      outcome: studyDraft.outcome,
-      deliverables: studyDraft.deliverables,
-      status,
-      approved_at: studyDraft.approvedAt,
-      approved_by: null,
-      updated_at: new Date().toISOString(),
-    }),
-    [selectedProject?.name],
-  );
-
-  const syncFromPublicApproval = useCallback(
-    (notify = false) => {
-      if (!draft?.approvalToken) return;
-      const pub = getPublicCaseStudy(draft.approvalToken);
-      if (pub?.approved_at && !draft.approvedAt) {
-        const res = recordClientApproval(draft, draft.approvalToken, pub.approved_at);
-        if (res.ok) {
-          const next =
-            pub.status === "published"
-              ? { ...res.study, approvalStatus: "published" as const, publishedAt: pub.updated_at }
-              : res.study;
-          setDraft(next);
-          if (savedStudyId) {
-            db.update("case_studies", savedStudyId, { status: next.approvalStatus });
-          }
-          if (notify) toast.success("Client approval synced — ready to publish");
-        }
-      } else if (notify) {
-        toast.info("Client has not approved via the link yet.");
-      }
-    },
-    [db, draft, savedStudyId],
-  );
-
-  // Restore the latest saved case study draft when returning from /cs/$token
+  // Restore the latest saved local draft if present
   useEffect(() => {
     if (draft || data.case_studies.length === 0) return;
     const latest = data.case_studies[data.case_studies.length - 1];
     if (!latest) return;
     try {
       const parsed = JSON.parse(String(latest["body"] ?? "{}")) as {
-        shareToken?: string;
         clientDisplayName?: string;
         timelineLabel?: string;
         challenge?: string;
@@ -1803,58 +1745,24 @@ function CaseStudyTool({
         deliverables?: string[];
         outcome?: string;
       };
-      const meta = ext.caseStudyMeta[latest.id];
-      const token = meta?.share_token ?? parsed.shareToken ?? null;
-      const pub = token ? getPublicCaseStudy(token) : null;
-      const rawStatus = String(latest["status"] ?? "draft");
-      const approvalStatus: CaseStudyDraft["approvalStatus"] = pub?.approved_at
-        ? pub.status === "published"
-          ? "published"
-          : "approved"
-        : rawStatus === "published" ||
-            rawStatus === "approved" ||
-            rawStatus === "awaiting_approval" ||
-            rawStatus === "unpublished"
-          ? rawStatus
-          : "draft";
       setDraft({
-        title: String(latest["title"] ?? pub?.title ?? "Case Study"),
-        clientDisplayName: parsed.clientDisplayName ?? pub?.client_name ?? "Client",
-        timelineLabel: parsed.timelineLabel ?? pub?.summary ?? "Completed project",
-        challenge: parsed.challenge ?? pub?.challenge ?? "",
-        approach: parsed.approach ?? pub?.approach ?? "",
-        deliverables: Array.isArray(parsed.deliverables)
-          ? parsed.deliverables
-          : (pub?.deliverables ?? []),
-        outcome: parsed.outcome ?? pub?.outcome ?? "",
+        title: String(latest["title"] ?? "Case Study"),
+        clientDisplayName: parsed.clientDisplayName ?? "Client",
+        timelineLabel: parsed.timelineLabel ?? "Completed project",
+        challenge: parsed.challenge ?? "",
+        approach: parsed.approach ?? "",
+        deliverables: Array.isArray(parsed.deliverables) ? parsed.deliverables : [],
+        outcome: parsed.outcome ?? "",
         strippedFields: [],
-        approvalStatus,
-        approvalToken: token,
-        approvedAt: pub?.approved_at ?? meta?.approved_at ?? null,
-        publishedAt: approvalStatus === "published" ? (pub?.updated_at ?? null) : null,
+        approvalStatus: "draft",
+        approvalToken: null,
+        approvedAt: null,
+        publishedAt: null,
       });
-      setSavedStudyId(latest.id);
     } catch {
       // Ignore malformed stored case study body.
     }
-  }, [data.case_studies, draft, ext.caseStudyMeta]);
-
-  useEffect(() => {
-    if (!draft?.approvalToken) return;
-    syncFromPublicApproval(false);
-    const onFocus = () => syncFromPublicApproval(false);
-    const onStorage = (ev: StorageEvent) => {
-      if (ev.key === null || ev.key.includes(draft.approvalToken!)) {
-        syncFromPublicApproval(false);
-      }
-    };
-    window.addEventListener("focus", onFocus);
-    window.addEventListener("storage", onStorage);
-    return () => {
-      window.removeEventListener("focus", onFocus);
-      window.removeEventListener("storage", onStorage);
-    };
-  }, [draft?.approvalToken, syncFromPublicApproval]);
+  }, [data.case_studies, draft]);
 
   const generateDraft = () => {
     if (!selectedProject) return;
@@ -1892,95 +1800,27 @@ function CaseStudyTool({
       headacheNotes: headacheNotes || null,
     });
     setDraft(built);
-    setSavedStudyId(null);
     toast.success("Public draft generated with private figures stripped");
   };
 
-  const handleRequestApproval = () => {
+  const handleSaveDraft = () => {
     if (!draft) return;
-    const token = crypto.randomUUID().slice(0, 12);
-    const next = requestClientApproval(draft, token);
-    setDraft(next);
-    const inserted = db.insert("case_studies", {
+    db.insert("case_studies", {
       client_id: selectedProject?.client_id ?? null,
       project_id: selectedProject?.id ?? null,
-      title: next.title,
-      status: next.approvalStatus,
+      title: draft.title,
+      status: "draft",
       body: JSON.stringify({
-        shareToken: token,
-        clientDisplayName: next.clientDisplayName,
-        timelineLabel: next.timelineLabel,
-        challenge: next.challenge,
-        approach: next.approach,
-        deliverables: next.deliverables,
-        outcome: next.outcome,
+        clientDisplayName: draft.clientDisplayName,
+        timelineLabel: draft.timelineLabel,
+        challenge: draft.challenge,
+        approach: draft.approach,
+        deliverables: draft.deliverables,
+        outcome: draft.outcome,
       }),
     });
-    const snapshot = toSanitizedSnapshot(inserted.id, token, next, "draft");
-    savePublicCaseStudy(token, snapshot);
-    updateLocalExt(data.workspace.id, (prev) => ({
-      ...prev,
-      caseStudyMeta: {
-        ...prev.caseStudyMeta,
-        [inserted.id]: {
-          share_token: token,
-          approved_at: null,
-          approved_by: null,
-          public_snapshot: snapshot,
-        },
-      },
-    }));
-    setSavedStudyId(inserted.id);
-    toast.success("Client approval link ready");
+    toast.success("Draft saved locally in your workspace");
   };
-
-  const handlePublish = () => {
-    if (!draft) return;
-    const res = publishCaseStudy(draft, new Date().toISOString());
-    if (res.ok) {
-      setDraft(res.study);
-      if (res.study.approvalToken) {
-        const existing = getPublicCaseStudy(res.study.approvalToken);
-        if (existing) {
-          savePublicCaseStudy(res.study.approvalToken, {
-            ...existing,
-            status: "published",
-            updated_at: new Date().toISOString(),
-          });
-        }
-      }
-      if (savedStudyId)
-        db.update("case_studies", savedStudyId, { status: res.study.approvalStatus });
-      toast.success("Case study published");
-    } else {
-      toast.error(res.error);
-    }
-  };
-
-  const handleUnpublish = () => {
-    if (!draft) return;
-    const next = unpublishCaseStudy(draft);
-    setDraft(next);
-    if (next.approvalToken) {
-      const existing = getPublicCaseStudy(next.approvalToken);
-      if (existing) {
-        savePublicCaseStudy(next.approvalToken, {
-          ...existing,
-          status: existing.approved_at ? "approved" : "draft",
-          updated_at: new Date().toISOString(),
-        });
-      }
-    }
-    if (savedStudyId) db.update("case_studies", savedStudyId, { status: next.approvalStatus });
-    toast.success("Case study unpublished");
-  };
-
-  const approvalUrl =
-    draft?.approvalToken && typeof window !== "undefined"
-      ? `${window.location.origin}/cs/${draft.approvalToken}`
-      : draft?.approvalToken
-        ? `/cs/${draft.approvalToken}`
-        : "";
 
   if (projects.length === 0) {
     return (
@@ -2102,48 +1942,22 @@ function CaseStudyTool({
               <p className="text-sm">{draft.outcome}</p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 border-t pt-3">
-              {draft.approvalStatus === "draft" ? (
-                <Button size="sm" onClick={handleRequestApproval}>
-                  Request client approval link
+            <div className="space-y-2 border-t pt-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button variant="outline" size="sm" onClick={handleSaveDraft}>
+                  Save draft
                 </Button>
-              ) : null}
-              {draft.approvalToken ? (
-                <>
-                  <Button variant="outline" size="sm" asChild>
-                    <Link to="/cs/$token" params={{ token: draft.approvalToken }}>
-                      <ExternalLink className="size-3.5" /> Open approval link
-                    </Link>
-                  </Button>
-                  <CopyButton text={approvalUrl} label="Copy approval link" />
-                </>
-              ) : null}
-              {draft.approvalStatus === "awaiting_approval" ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => syncFromPublicApproval(true)}
-                >
-                  <RefreshCw className="size-3.5" /> Refresh approval status
+                <Button size="sm" disabled>
+                  Share approval link
                 </Button>
-              ) : null}
-              <Button
-                size="sm"
-                disabled={!canPublishCaseStudy(draft) || draft.approvalStatus === "published"}
-                onClick={handlePublish}
-              >
-                Publish
-              </Button>
-              {draft.approvalStatus === "published" ? (
-                <Button variant="outline" size="sm" onClick={handleUnpublish}>
-                  Unpublish
+                <Button size="sm" disabled>
+                  Publish
                 </Button>
-              ) : null}
-              {!canPublishCaseStudy(draft) ? (
-                <span className="text-xs text-muted-foreground">
-                  Client approval is required before publishing.
-                </span>
-              ) : null}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Coming soon — requires server-backed approval links before sharing externally or
+                publishing. Draft, preview, and figure stripping work locally right now.
+              </p>
             </div>
           </div>
         </Panel>

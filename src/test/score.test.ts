@@ -29,7 +29,7 @@ describe("client score (SPEC section 4)", () => {
     expect(Math.round(result.score!)).toBe(49);
     expect(result.used).toBe(7);
     expect(result.confidence).toBeCloseTo(1, 6);
-    expect(tierFor(result.score, result.confidence)).toEqual({ key: "raise", label: "Raise price" });
+    expect(tierFor(result.score, result.confidence)).toEqual({ key: "raise", label: "Reprice" });
     expect(headacheMultiplier(result.score)?.toFixed(2)).toBe("1.11");
   });
 
@@ -47,8 +47,8 @@ describe("client score (SPEC section 4)", () => {
     expect(result.score).toBeCloseTo((5 * 100 + 2 * 30) / 7, 6);
     expect(result.used).toBe(2);
     expect(result.confidence).toBeCloseTo(7 / 35, 6);
-    // Under 50% confidence -> "Not enough data", no tier
-    expect(tierFor(result.score, result.confidence)).toEqual({ key: "none", label: "Not enough data" });
+    // Under 50% confidence -> "Needs data", no tier
+    expect(tierFor(result.score, result.confidence)).toEqual({ key: "none", label: "Needs data" });
   });
 
   it("handles all weights zero", () => {
@@ -57,16 +57,16 @@ describe("client score (SPEC section 4)", () => {
     const result = computeScore(factors, zero);
     expect(result.score).toBeNull();
     expect(result.allWeightsZero).toBe(true);
-    expect(tierFor(result.score, result.confidence).label).toBe("Not enough data");
+    expect(tierFor(result.score, result.confidence).label).toBe("Needs data");
   });
 
   it("uses unrounded score boundaries for tiers (25, 50, 75)", () => {
-    expect(tierFor(24.99, 1).label).toBe("Let go");
-    expect(tierFor(25, 1).label).toBe("Raise price");
-    expect(tierFor(49.99, 1).label).toBe("Raise price");
-    expect(tierFor(50, 1).label).toBe("Improve");
-    expect(tierFor(74.99, 1).label).toBe("Improve");
-    expect(tierFor(75, 1).label).toBe("Keep and grow");
+    expect(tierFor(24.99, 1).label).toBe("Exit review");
+    expect(tierFor(25, 1).label).toBe("Reprice");
+    expect(tierFor(49.99, 1).label).toBe("Reprice");
+    expect(tierFor(50, 1).label).toBe("Watch");
+    expect(tierFor(74.99, 1).label).toBe("Watch");
+    expect(tierFor(75, 1).label).toBe("Grow");
   });
 });
 

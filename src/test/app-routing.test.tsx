@@ -108,7 +108,7 @@ describe("App route matching", () => {
 });
 
 describe("All routes render cleanly in DOM", () => {
-  it("renders / (Landing) with headline, live demo table, pricing, and FAQ", async () => {
+  it("renders / (Landing) with headline, live demo table, Free/Solo/Studio pricing, and FAQ", async () => {
     await renderAt("/");
     expect(
       await screen.findByRole("heading", { name: /Know who is worth it, get paid, and never run dry/i }),
@@ -116,6 +116,14 @@ describe("All routes render cleanly in DOM", () => {
     expect(screen.getByText(/Live score demo/i)).toBeInTheDocument();
     expect(screen.getByText("Harbor & Vine")).toBeInTheDocument();
     expect(screen.getByText(/Simple pricing \(USD\)/i)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Free" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Solo" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Studio" })).toBeInTheDocument();
+    expect(screen.getByText("$29")).toBeInTheDocument();
+    expect(screen.getByText("$39")).toBeInTheDocument();
+    const soonButtons = screen.getAllByRole("button", { name: /Billing coming soon/i });
+    expect(soonButtons).toHaveLength(2);
+    for (const btn of soonButtons) expect(btn).toBeDisabled();
   });
 
   it("renders /auth cleanly", async () => {
@@ -256,7 +264,7 @@ describe("All routes render cleanly in DOM", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "Invoice not found" })).toBeInTheDocument();
   });
 
-  it("renders /cs/$token for seeded localStorage case study and not-found for missing token", async () => {
+  it("renders /cs/$token as honestly unavailable with no approval form or private leakage", async () => {
     const study: SanitizedCaseStudy = {
       id: "cs-1",
       share_token: "cs-demo-token",
@@ -276,12 +284,9 @@ describe("All routes render cleanly in DOM", () => {
     savePublicCaseStudy("cs-demo-token", study);
 
     await renderAt("/cs/cs-demo-token");
-    expect(await screen.findByRole("heading", { level: 1, name: "Catalogue Site Refresh" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Approve for portfolio/i })).toBeInTheDocument();
-
-    cleanup();
-    await renderAt("/cs/missing-case-study");
-    expect(await screen.findByText("Case study not found")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "Case study approval links are unavailable" })).toBeInTheDocument();
+    expect(screen.queryByText("Catalogue Site Refresh")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Approve for portfolio/i })).not.toBeInTheDocument();
   });
 
   it("redirects signed-out visitors on /app/today to /auth", async () => {

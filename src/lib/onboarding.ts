@@ -215,7 +215,7 @@ export interface DemoClientEntry {
   hourlyRate: number | null;
   /** Optional average days late (0–30+). */
   avgDaysLate: number | null;
-  /** Optional headache rating (0 calm to 3 awful, matching SQL check constraint). */
+  /** Optional headache rating (0 calm to 4 awful). */
   headacheLevel: number | null;
   createdAt: string;
 }
@@ -292,7 +292,7 @@ export function addDemoClient(
     email: input.email?.trim().slice(0, 255) || null,
     hourlyRate: cleanNum(input.hourlyRate, 0, 10000),
     avgDaysLate: cleanNum(input.avgDaysLate, 0, 365),
-    headacheLevel: cleanNum(input.headacheLevel, 0, 3),
+    headacheLevel: cleanNum(input.headacheLevel, 0, 4),
     createdAt: new Date().toISOString(),
   };
   const next = saveDemoClients([...existing, entry], storage);
@@ -355,13 +355,28 @@ export function scoreDemoClients(
 export interface CarryOverClientPayload {
   client: Omit<Client, "id" | "workspace_id">;
   initialHeadache: Omit<Interaction, "id" | "workspace_id" | "client_id"> | null;
-  starterHourlyRate?: number | null;
-  starterDaysLate?: number | null;
 }
 
 export interface CarryOverPlan {
   toInsert: CarryOverClientPayload[];
   skippedDuplicates: DemoClientEntry[];
+}
+
+/** Inserts carried-over clients and optional 0–4 baseline headache logs only (no fake financial records). */
+export function applyCarryOverPlan(
+  plan: CarryOverPlan,
+  inserters: {
+    insertClient: (client: CarryOverClientPayload["client"]) => { id: string };
+    insertInteraction: (interaction: Omit<Interaction, "id" | "workspace_id">) => unknown;
+  },
+): number {
+  for (const item of plan.toInsert) {
+    const created = inserters.insertClient(item.client);
+    if (item.initialHeadache) {
+      inserters.insertInteraction({ ...item.initialHeadache, client_id: created.id });
+    }
+  }
+  return plan.toInsert.length;
 }
 
 /** Builds duplicate-safe insert payloads for carrying localStorage demo clients into a workspace. */
@@ -394,8 +409,8 @@ export function buildCarryOverPayloads(
     if (dc.avgDaysLate !== null) noteParts.push(`Typical lateness: ${dc.avgDaysLate}d`);
 
     const sev =
-      dc.headacheLevel !== null && dc.headacheLevel >= 1
-        ? Math.min(3, Math.max(1, Math.round(dc.headacheLevel)))
+      dc.headacheLevel !== null && Number.isFinite(dc.headacheLevel)
+        ? Math.min(4, Math.max(0, Math.round(dc.headacheLevel)))
         : null;
 
     toInsert.push({
@@ -411,14 +426,12 @@ export function buildCarryOverPayloads(
         sev !== null
           ? {
               kind: "headache",
-              label: "Onboarding baseline",
+              label: sev === 0 ? "Calm baseline" : "Onboarding baseline",
               severity: sev,
               occurred_at: nowIso,
               note: "Logged during quick-start onboarding",
             }
           : null,
-      ...(dc.hourlyRate !== null && dc.hourlyRate !== undefined ? { starterHourlyRate: dc.hourlyRate } : {}),
-      ...(dc.avgDaysLate !== null && dc.avgDaysLate !== undefined ? { starterDaysLate: dc.avgDaysLate } : {}),
     });
   }
 

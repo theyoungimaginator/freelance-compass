@@ -19,12 +19,14 @@ export const Route = createFileRoute("/app/clients/$clientId")({
 });
 
 const HEADACHES: [label: string, severity: number][] = [
+  ["Smooth / calm", 0],
   ["Late reply", 1],
   ["Chased payment", 2],
   ["Scope creep", 2],
   ["Urgent 'quick' request", 2],
   ["Ghosted", 2],
   ["Rude tone", 3],
+  ["Major blow-up", 4],
 ];
 
 function ClientPage({ data }: { data: WorkspaceData }) {
@@ -74,8 +76,8 @@ function ClientPage({ data }: { data: WorkspaceData }) {
       .filter((i) => i.client_id === client.id)
       .map((i) => ({
         at: i.occurred_at,
-        tag: i.kind === "headache" ? "Headache" : i.kind[0]?.toUpperCase() + i.kind.slice(1),
-        bad: i.kind === "headache",
+        tag: i.kind === "headache" ? (i.severity === 0 ? "Calm" : "Headache") : i.kind[0]?.toUpperCase() + i.kind.slice(1),
+        bad: i.kind === "headache" && (i.severity ?? 1) > 0,
         text: i.note ? `${i.label}: ${i.note}` : i.label,
       })),
     ...cInvoices
@@ -223,13 +225,14 @@ function ClientPage({ data }: { data: WorkspaceData }) {
               </div>
             </Panel>
 
-            <Panel title="Log a headache" aside="Lowers the score for 90 days">
+            <Panel title="Log a headache" aside="0 calm – 4 awful · lasts 90 days">
               <div className="flex flex-wrap gap-2 p-3">
                 {HEADACHES.map(([label, severity]) => (
                   <Button
                     key={label}
                     variant="outline"
                     size="sm"
+                    aria-label={`${label} (severity ${severity} of 4)`}
                     onClick={() => {
                       db.insert("interactions", {
                         client_id: client.id,
@@ -239,10 +242,11 @@ function ClientPage({ data }: { data: WorkspaceData }) {
                         occurred_at: new Date().toISOString(),
                         note: null,
                       });
-                      toast.success(`Logged: ${label}`, { description: "The score has been updated." });
+                      toast.success(`Logged: ${label} (${severity}/4)`, { description: "The score has been updated." });
                     }}
                   >
-                    {label}
+                    <span>{label}</span>
+                    <span className="num text-xs text-muted-foreground">{severity}/4</span>
                   </Button>
                 ))}
               </div>

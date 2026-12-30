@@ -226,7 +226,7 @@ describe("Probe 1: Scoring & Waiting Cascade (score.ts, metrics.ts)", () => {
     const res = computeScore(factors, weights);
     expect(res.score).toBeCloseTo(1720 / 35, 10);
     expect(res.score!.toFixed(2)).toBe("49.14");
-    expect(tierFor(res.score, res.confidence)).toEqual({ key: "raise", label: "Raise price" });
+    expect(tierFor(res.score, res.confidence)).toEqual({ key: "raise", label: "Reprice" });
     expect(headacheMultiplier(res.score)!.toFixed(2)).toBe("1.11");
 
     expect(tierFor(24.99, 1).key).toBe("let_go");
@@ -238,8 +238,8 @@ describe("Probe 1: Scoring & Waiting Cascade (score.ts, metrics.ts)", () => {
   });
 
   it("handles < 50% confidence boundary and all-weights-zero", () => {
-    expect(tierFor(85, 0.4999)).toEqual({ key: "none", label: "Not enough data" });
-    expect(tierFor(85, 0.5)).toEqual({ key: "keep", label: "Keep and grow" });
+    expect(tierFor(85, 0.4999)).toEqual({ key: "none", label: "Needs data" });
+    expect(tierFor(85, 0.5)).toEqual({ key: "keep", label: "Grow" });
 
     const zero: Weights = { profit: 0, payment: 0, headache: 0, speed: 0, scope: 0, loyalty: 0, referrals: 0 };
     const res = computeScore({ profit: 90, payment: 90, headache: 90, speed: 90, scope: 90, loyalty: 90, referrals: 90 }, zero);
@@ -418,18 +418,21 @@ describe("Probe 2: CSV Import & Onboarding Carry-over", () => {
     expect(ran).toBe(false);
     expect(insertedAny).toBe(false);
 
-    // Unified onboarding key: carryOverLandingDemo reads clientrank.onboarding.demo_clients.v1 and clears it on success
+    // Unified onboarding key: carryOverLandingDemo reads clientrank.onboarding.demo_clients.v1,
+    // preserves 0–4 headache logs without fabricating projects/time/invoices/payments, and clears it on success.
     window.localStorage.clear();
-    addDemoClient({ name: "Landing Onboarding Co", hourlyRate: 150, avgDaysLate: 2, headacheLevel: 1 });
+    addDemoClient({ name: "Landing Onboarding Co", hourlyRate: 150, avgDaysLate: 2, headacheLevel: 0 });
     expect(window.localStorage.getItem(DEMO_CLIENTS_STORAGE_KEY)).not.toBeNull();
     const insertedTables: string[] = [];
+    const insertedRows: Array<{ table: string; row: Record<string, unknown> }> = [];
     const emptyWsSupabase = {
       from: (table: string) => ({
         select: () => ({
           eq: async () => ({ count: 0, error: null }),
         }),
-        insert: async () => {
+        insert: async (row: Record<string, unknown>) => {
           insertedTables.push(table);
+          insertedRows.push({ table, row });
           return { error: null };
         },
       }),
@@ -437,6 +440,13 @@ describe("Probe 2: CSV Import & Onboarding Carry-over", () => {
     const carried = await carryOverLandingDemo("ws-empty", emptyWsSupabase as never);
     expect(carried).toBe(true);
     expect(insertedTables).toContain("clients");
+    expect(insertedTables).toContain("interactions");
+    expect(insertedTables).not.toContain("projects");
+    expect(insertedTables).not.toContain("time_entries");
+    expect(insertedTables).not.toContain("invoices");
+    expect(insertedTables).not.toContain("invoice_items");
+    expect(insertedTables).not.toContain("payments");
+    expect(insertedRows.find((r) => r.table === "interactions")?.row["severity"]).toBe(0);
     expect(window.localStorage.getItem(DEMO_CLIENTS_STORAGE_KEY)).toBeNull();
   });
 });
@@ -615,6 +625,23 @@ describe("Probe 3: Money, Salary, Forecast, Reminders, PDF", () => {
     expect(paused.stoppedReason).toMatch(/paused during scheduled leave/i);
     expect(paused.next).toBeNull();
     expect(paused.items.every((i) => i.state === "stopped")).toBe(true);
+
+    const unsafeLink = buildReminderSchedule(
+      [
+        {
+          id: "custom",
+          label: "Custom",
+          offsetDays: 0,
+          enabled: true,
+          subjectTemplate: "Pay",
+          bodyTemplate: "Link: {{payment_link}}",
+        },
+      ],
+      { status: "sent", due_date: "2026-06-15", number: "INV-1002" },
+      { clientName: "Acme", dueMinor: 50000, currency: "USD", fromName: "Studio", paymentLink: "javascript:alert(1)" },
+      now,
+    );
+    expect(unsafeLink.items[0]?.body).toBe("Link: ");
   });
 });
 
@@ -741,6 +768,8 @@ describe("Probe 4: Contract Reader, Burnout Isolation, Case Study Sanitization (
     expect(stripped.cleaned).not.toContain("EUR 3,500");
     expect(stripped.cleaned).not.toContain("INR 80,000");
     expect(stripped.cleaned).not.toContain("150/hr");
+    expect(stripped.cleaned).not.toContain("$[rate removed]");
+    expect(stripped.cleaned).not.toContain("$[figure removed]");
     expect(stripped.cleaned).not.toContain("40% margin");
     expect(stripped.cleaned).not.toContain("INTERNAL:");
     expect(stripped.cleaned).not.toContain("1,500 EUR");

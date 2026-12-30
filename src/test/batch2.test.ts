@@ -23,6 +23,7 @@ import {
 } from "@/lib/csv-import";
 import {
   addDemoClient,
+  applyCarryOverPlan,
   buildCarryOverPayloads,
   clearDemoClients,
   loadDemoClients,
@@ -97,12 +98,12 @@ describe("Deposit Advisor (SPEC section 3d)", () => {
     expect(advice.suggestionOnly).toBe(true);
   });
 
-  it("matches required SPEC test: Improve client averaging 20 days late -> 60%", () => {
+  it("matches required SPEC test: Watch client averaging 20 days late -> 60%", () => {
     const advice = depositAdvice({ tierKey: "improve", avgDaysLate: 20 });
     expect(advice.percentage).toBe(60);
     expect(advice.basePercentage).toBe(40);
     expect(advice.lateSurcharge).toBe(20);
-    expect(advice.reason).toContain("Improve");
+    expect(advice.reason).toContain("Watch");
     expect(advice.reason).toContain("20d late");
   });
 
@@ -252,10 +253,11 @@ describe("Onboarding 3-client carry-over & priority wizard (SPEC sections 4 & 7)
     expect(loadDemoClients(storage)).toHaveLength(0);
   });
 
-  it("skips duplicate existing clients when building carry-over payloads", () => {
+  it("skips duplicate existing clients, preserves 0–4 headache baseline, and inserts no fake financial records", () => {
     const storage = createMemoryStorage();
     addDemoClient({ name: "Harbor & Vine", email: "elena@harbor.test" }, storage);
-    addDemoClient({ name: "Fresh Lead Co", email: "hi@fresh.test", hourlyRate: 110, headacheLevel: 2 }, storage);
+    addDemoClient({ name: "Fresh Lead Co", email: "hi@fresh.test", hourlyRate: 110, avgDaysLate: 5, headacheLevel: 4 }, storage);
+    addDemoClient({ name: "Calm Studio", email: "hi@calm.test", headacheLevel: 0 }, storage);
 
     const plan = buildCarryOverPayloads(
       loadDemoClients(storage),
@@ -263,9 +265,34 @@ describe("Onboarding 3-client carry-over & priority wizard (SPEC sections 4 & 7)
       new Date("2026-06-20T12:00:00"),
     );
     expect(plan.skippedDuplicates).toHaveLength(1);
-    expect(plan.toInsert).toHaveLength(1);
+    expect(plan.toInsert).toHaveLength(2);
     expect(plan.toInsert[0]?.client.name).toBe("Fresh Lead Co");
-    expect(plan.toInsert[0]?.initialHeadache?.severity).toBe(2);
+    expect(plan.toInsert[0]?.client.notes).toContain("Est. rate: $110/h");
+    expect(plan.toInsert[0]?.client.notes).toContain("Typical lateness: 5d");
+    expect(plan.toInsert[0]?.initialHeadache?.severity).toBe(4);
+    expect("starterHourlyRate" in plan.toInsert[0]!).toBe(false);
+    expect("starterDaysLate" in plan.toInsert[0]!).toBe(false);
+    expect(plan.toInsert[1]?.client.name).toBe("Calm Studio");
+    expect(plan.toInsert[1]?.initialHeadache?.severity).toBe(0);
+
+    const createdClients: string[] = [];
+    const createdInteractions: Array<{ client_id: string; severity: number | null }> = [];
+    const count = applyCarryOverPlan(plan, {
+      insertClient: (c) => {
+        const id = `c-${createdClients.length + 1}`;
+        createdClients.push(c.name);
+        return { id };
+      },
+      insertInteraction: (i) => {
+        createdInteractions.push({ client_id: i.client_id, severity: i.severity });
+      },
+    });
+    expect(count).toBe(2);
+    expect(createdClients).toEqual(["Fresh Lead Co", "Calm Studio"]);
+    expect(createdInteractions).toEqual([
+      { client_id: "c-1", severity: 4 },
+      { client_id: "c-2", severity: 0 },
+    ]);
   });
 
   it("recommends each of the 4 priority presets from the 3 questions", () => {

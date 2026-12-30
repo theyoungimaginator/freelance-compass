@@ -1611,7 +1611,7 @@ export function assessBurnout(
     suggestions,
     disclaimer: "Workload pattern indicator only — no health or medical claims.",
     visibilityNote:
-      "Private to you. Headache logs and burnout signals are never shown to clients or agency admins.",
+      "Manual check-ins stay in your browser. Workspace headache logs (interactions) are currently shared across workspace members until per-user attribution and RLS are added. Never shown to clients.",
   };
 }
 
@@ -1698,7 +1698,8 @@ export interface CaseStudyDraft {
 
 const CURRENCY_PATTERN =
   /(?:[$€£₹¥]\s?\d[\d,]*(?:\.\d{1,3})?|\b(?:USD|EUR|GBP|INR|CAD|AUD|SGD|JPY|KWD)\s?\d[\d,]*(?:\.\d{1,3})?|\b\d[\d,]*(?:\.\d{1,3})?\s?(?:USD|EUR|GBP|INR|CAD|AUD|SGD|JPY|KWD)\b)/gi;
-const HOURLY_RATE_PATTERN = /(?:[$€£₹¥]\s*)?\b\d[\d,]*(?:\.\d{1,3})?\s*(?:\/\s*(?:hr|hour)|per\s+hour)\b/gi;
+const HOURLY_RATE_PATTERN =
+  /(?:(?:\b(?:USD|EUR|GBP|INR|CAD|AUD|SGD|JPY|KWD)\s*|(?:US|CA|AU|NZ|HK|SG|C|A)?[$€£₹¥]\s*))?\b\d[\d,]*(?:\.\d{1,3})?\s*(?:\/\s*(?:hr|hour)|per\s+hour)\b/gi;
 const MARGIN_PATTERN = /\b(?:margin\s*[:=]?\s*\d+(?:\.\d+)?%|\d+(?:\.\d+)?%\s*margin)\b/gi;
 const INTERNAL_LINE_PATTERN = /^(?:internal|private|note|headache|margin|rate)\s*:.*$/gim;
 const INTERNAL_CLAUSE_PATTERN = /\b(?:internal|private)(?:\s+notes?)?\s*:[^.\n]*\.?/gi;
@@ -1720,6 +1721,8 @@ export function stripPrivateText(text: string): { cleaned: string; redactedCount
   cleaned = replace(cleaned, HOURLY_RATE_PATTERN, "[rate removed]");
   cleaned = replace(cleaned, CURRENCY_PATTERN, "[figure removed]");
   cleaned = replace(cleaned, MARGIN_PATTERN, "[margin removed]");
+  cleaned = cleaned.replace(/(?:[$€£₹¥]\s*)+\[rate removed\]/g, "[rate removed]");
+  cleaned = cleaned.replace(/(?:[$€£₹¥]\s*)+\[figure removed\]/g, "[figure removed]");
   cleaned = cleaned
     .split("\n")
     .map((line) => line.replace(/\s{2,}/g, " ").trim())

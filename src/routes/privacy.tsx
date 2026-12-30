@@ -29,7 +29,7 @@ export const Route = createFileRoute("/privacy")({
         <section className="space-y-1">
           <h2 className="font-medium text-foreground">2. Client privacy &amp; public links</h2>
           <p className="text-muted-foreground">
-            Clients never see internal scores, headache logs, hourly margins, or notes. Public invoice links expose only that single sent or paid invoice, and case study pages publish only after client approval with private figures stripped.
+            Clients never see internal scores, headache logs, hourly margins, or notes. Public invoice links expose only that single sent or paid invoice. External case study approval links are currently disabled until server-backed, expiring, revocable links are enabled.
           </p>
         </section>
         <section className="space-y-1">

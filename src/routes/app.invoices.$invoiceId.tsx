@@ -118,7 +118,7 @@ function InvoiceEditor({
     latenessThresholdDays: depositSettings.lateThresholdDays,
     latenessBonusPct: depositSettings.lateAddPct,
   };
-  const clientTier = clientView?.tier ?? { key: "none" as const, label: "Not enough data" };
+  const clientTier = clientView?.tier ?? { key: "none" as const, label: "Needs data" };
 
   // SPEC section 5: Sent invoices are never edited directly — void and reissue.
   const locked = inv.status !== "draft";

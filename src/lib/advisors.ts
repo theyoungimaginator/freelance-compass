@@ -48,7 +48,7 @@ export function headacheTaxAdvice(score: number | null): HeadacheTaxAdvice {
       multiplier: null,
       percentageIncrease: 0,
       applies: false,
-      reason: "Not enough data to suggest a Headache Tax multiplier yet.",
+      reason: "Needs data to suggest a Headache Tax multiplier yet.",
       suggestionOnly: true,
     };
   }
@@ -93,19 +93,19 @@ export interface DepositAdvice {
 }
 
 const DEFAULT_TIER_LABELS: Record<TierKey, string> = {
-  keep: "Keep and grow",
-  improve: "Improve",
-  raise: "Raise price",
-  let_go: "Let go",
+  keep: "Grow",
+  improve: "Watch",
+  raise: "Reprice",
+  let_go: "Exit review",
   none: "New client / no tier",
 };
 
 /**
  * Deposit Advisor per SPEC section 3d:
- * - Keep and grow: 30%
- * - Improve: 40%
- * - Raise price: 50%
- * - Let go: 100%
+ * - Grow: 30%
+ * - Watch: 40%
+ * - Reprice: 50%
+ * - Exit review: 100%
  * - New client / no tier: 50%
  * - Average lateness strictly over 14 days: +20%
  * - Capped at 100%. All values user-editable.

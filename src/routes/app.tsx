@@ -1,6 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Outlet, useNavigate } from "@tanstack/react-router";
-import { addDays } from "date-fns";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
@@ -18,6 +17,7 @@ import { useInsights } from "@/hooks/use-insights";
 import { useSession } from "@/hooks/use-session";
 import { isoDate } from "@/lib/format";
 import {
+  applyCarryOverPlan,
   buildCarryOverPayloads,
   clearDemoClients,
   getPreset,
@@ -98,81 +98,12 @@ function AuthedAppShell() {
     const demoClients = loadDemoClients();
     if (demoClients.length > 0 && liveData.clients.length === 0) {
       const plan = buildCarryOverPayloads(demoClients, liveData.clients);
-      const now = new Date();
-      const todayIso = isoDate(now);
-      const nowIso = now.toISOString();
-      const endedIso = new Date(now.getTime() + 600 * 60000).toISOString();
-      const usedNumbers = new Set(liveData.invoices.map((i) => i.number.toUpperCase()));
-      let invSeq = 1001;
-      for (const item of plan.toInsert) {
-        const created = db.insert("clients", item.client);
-        if (item.initialHeadache) {
-          db.insert("interactions", { ...item.initialHeadache, client_id: created.id });
-        }
-        if (item.starterHourlyRate && item.starterHourlyRate > 0) {
-          const rate = Math.round(item.starterHourlyRate * 100) / 100;
-          const daysLate = Math.max(0, Math.round(item.starterDaysLate ?? 0));
-          const dueDate = isoDate(addDays(now, -daysLate));
-          const issueDate = isoDate(addDays(now, -daysLate - 14));
-          const proj = db.insert("projects", {
-            client_id: created.id,
-            name: `${created.name.slice(0, 120)} starter project`,
-            status: "active",
-            billing_type: "hourly",
-            budget: null,
-            hourly_rate: rate,
-            included_revisions: 2,
-            used_revisions: 0,
-            start_date: issueDate,
-            deadline: null,
-          });
-          db.insert("time_entries", {
-            project_id: proj.id,
-            task_id: null,
-            user_id: null,
-            started_at: nowIso,
-            ended_at: endedIso,
-            minutes: 600,
-            note: "Quick-start baseline",
-            billable: true,
-          });
-          let invNumber = `INV-${invSeq++}`;
-          while (usedNumbers.has(invNumber.toUpperCase())) {
-            invNumber = `INV-${invSeq++}`;
-          }
-          usedNumbers.add(invNumber.toUpperCase());
-          const inv = db.insert("invoices", {
-            client_id: created.id,
-            project_id: proj.id,
-            number: invNumber,
-            status: "paid",
-            issue_date: issueDate,
-            due_date: dueDate,
-            paid_at: todayIso,
-            notes: "Carried over from quick-start score preview",
-            tax_rate: 0,
-            public_token: crypto.randomUUID(),
-          });
-          db.insert("invoice_items", {
-            invoice_id: inv.id,
-            description: "Quick-start baseline",
-            quantity: 10,
-            unit_price: rate,
-            position: 0,
-          });
-          const starterAmount = Math.round(rate * 10 * 100) / 100;
-          if (starterAmount > 0) {
-            db.insert("payments", {
-              invoice_id: inv.id,
-              amount: starterAmount,
-              paid_at: todayIso,
-              method: "Quick-start carry-over",
-            });
-          }
-        }
-      }
+      const count = applyCarryOverPlan(plan, {
+        insertClient: (client) => db.insert("clients", client),
+        insertInteraction: (interaction) => db.insert("interactions", interaction),
+      });
       clearDemoClients();
-      if (plan.toInsert.length > 0) {
+      if (count > 0) {
         toast.success("Carried over your quick-start clients");
       }
     }

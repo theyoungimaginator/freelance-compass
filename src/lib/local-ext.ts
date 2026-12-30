@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { addDays, format } from "date-fns";
+import { format } from "date-fns";
 import { useCallback, useSyncExternalStore } from "react";
 import { SCORE_PRESETS, type PresetKey } from "./score";
 import type { Lead } from "./types";
@@ -167,7 +167,6 @@ const DEMO_KEY = "clientrank.demo_clients.v1";
 const ONBOARDING_DEMO_KEY = "clientrank.onboarding.demo_clients.v1";
 const ONBOARDING_PRESET_KEY = "clientrank.onboarding.preset.v1";
 const BURNOUT_KEY_PREFIX = "clientrank.private.burnout.v1.";
-const CASE_STUDY_KEY_PREFIX = "clientrank.public_case_studies.v1.";
 
 const extCache = new Map<string, { raw: string | null; value: LocalExt }>();
 
@@ -393,9 +392,11 @@ export function clearLandingDemo(): void {
 }
 
 /**
- * Idempotently imports up to 3 visitor-entered clients from `clientrank.demo_clients.v1`
+ * Idempotently imports up to 3 visitor-entered clients from onboarding/demo localStorage
  * into a newly created live workspace (only when the workspace currently has 0 clients).
- * Clears `clientrank.demo_clients.v1` ONLY after all DB writes succeed.
+ * Records only real client rows and optional 0–4 headache baseline logs; never fabricates
+ * fake projects, time entries, invoices, or payments.
+ * Clears stored demo clients ONLY after all DB writes succeed.
  */
 export async function carryOverLandingDemo(workspaceId: string, supabase: SupabaseClient): Promise<boolean> {
   if (typeof window === "undefined") return false;
@@ -410,10 +411,25 @@ export async function carryOverLandingDemo(workspaceId: string, supabase: Supaba
 
   const today = new Date();
   const todayIso = format(today, "yyyy-MM-dd");
-  let invCounter = 1001;
 
   for (const dc of demo.clients.slice(0, 3)) {
     const clientId = crypto.randomUUID();
+    const noteParts: string[] = [];
+    if (dc.notes?.trim()) noteParts.push(dc.notes.trim());
+    else noteParts.push("Carried over from quick-start score preview");
+    if (typeof dc.hourlyRate === "number" && Number.isFinite(dc.hourlyRate)) {
+      noteParts.push(`Est. rate: $${dc.hourlyRate}/h`);
+    }
+    if (typeof dc.avgDaysLate === "number" && Number.isFinite(dc.avgDaysLate)) {
+      noteParts.push(`Typical lateness: ${dc.avgDaysLate}d`);
+    }
+    if (typeof dc.revenue === "number" && Number.isFinite(dc.revenue) && dc.revenue > 0) {
+      noteParts.push(`Est. revenue: $${dc.revenue}`);
+    }
+    if (typeof dc.hours === "number" && Number.isFinite(dc.hours) && dc.hours > 0) {
+      noteParts.push(`Est. hours: ${dc.hours}h`);
+    }
+
     const { error: clientErr } = await supabase.from("clients").insert({
       id: clientId,
       workspace_id: workspaceId,
@@ -421,112 +437,22 @@ export async function carryOverLandingDemo(workspaceId: string, supabase: Supaba
       contact_name: null,
       email: null,
       status: "active",
-      notes: dc.notes ?? null,
+      notes: noteParts.join(" · "),
       first_worked_on: todayIso,
     });
     if (clientErr) return false;
 
-    const hours = typeof dc.hours === "number" && dc.hours > 0 ? dc.hours : 0;
-    const revenue =
-      typeof dc.revenue === "number" && dc.revenue > 0
-        ? dc.revenue
-        : typeof dc.hourlyRate === "number" && dc.hourlyRate > 0 && hours > 0
-          ? dc.hourlyRate * hours
-          : typeof dc.hourlyRate === "number" && dc.hourlyRate > 0
-            ? dc.hourlyRate * 10
-            : 0;
-    const effectiveHours = hours > 0 ? hours : revenue > 0 ? 10 : 0;
-
-    if (revenue > 0 || effectiveHours > 0) {
-      const projectId = crypto.randomUUID();
-      const { error: projErr } = await supabase.from("projects").insert({
-        id: projectId,
-        workspace_id: workspaceId,
-        client_id: clientId,
-        name: `${dc.name.trim().slice(0, 120)} project`,
-        status: "active",
-        billing_type: "hourly",
-        budget: null,
-        hourly_rate: dc.hourlyRate ?? (effectiveHours > 0 ? Math.round((revenue / effectiveHours) * 100) / 100 : null),
-        included_revisions: 2,
-        used_revisions: 0,
-        start_date: todayIso,
-        deadline: null,
-      });
-      if (projErr) return false;
-
-      if (effectiveHours > 0) {
-        const minutes = Math.max(1, Math.round(effectiveHours * 60));
-        const { error: timeErr } = await supabase.from("time_entries").insert({
-          id: crypto.randomUUID(),
-          workspace_id: workspaceId,
-          project_id: projectId,
-          task_id: null,
-          user_id: null,
-          started_at: today.toISOString(),
-          ended_at: new Date(today.getTime() + minutes * 60000).toISOString(),
-          minutes,
-          note: "Imported from quick score demo",
-          billable: true,
-        });
-        if (timeErr) return false;
-      }
-
-      if (revenue > 0) {
-        const invoiceId = crypto.randomUUID();
-        const daysLate = Math.max(0, Math.round(dc.avgDaysLate ?? 0));
-        const dueDate = format(addDays(today, -daysLate - 1), "yyyy-MM-dd");
-        const issueDate = format(addDays(today, -daysLate - 15), "yyyy-MM-dd");
-        const { error: invErr } = await supabase.from("invoices").insert({
-          id: invoiceId,
-          workspace_id: workspaceId,
-          client_id: clientId,
-          project_id: projectId,
-          number: `INV-${invCounter++}`,
-          status: "paid",
-          issue_date: issueDate,
-          due_date: dueDate,
-          paid_at: format(addDays(today, -1), "yyyy-MM-dd"),
-          notes: "Imported from quick score demo",
-          tax_rate: 0,
-          public_token: crypto.randomUUID(),
-        });
-        if (invErr) return false;
-
-        const { error: itemErr } = await supabase.from("invoice_items").insert({
-          id: crypto.randomUUID(),
-          workspace_id: workspaceId,
-          invoice_id: invoiceId,
-          description: "Project work",
-          quantity: 1,
-          unit_price: Math.round(revenue * 100) / 100,
-          position: 0,
-        });
-        if (itemErr) return false;
-
-        const { error: payErr } = await supabase.from("payments").insert({
-          id: crypto.randomUUID(),
-          workspace_id: workspaceId,
-          invoice_id: invoiceId,
-          amount: Math.round(revenue * 100) / 100,
-          paid_at: format(addDays(today, -1), "yyyy-MM-dd"),
-          method: "Demo carry-over",
-        });
-        if (payErr) return false;
-      }
-    }
-
-    if (typeof dc.headacheLevel === "number" && dc.headacheLevel > 0) {
-      const severity = Math.min(3, Math.max(1, Math.round(dc.headacheLevel)));
+    if (typeof dc.headacheLevel === "number" && Number.isFinite(dc.headacheLevel)) {
+      const severity = Math.min(4, Math.max(0, Math.round(dc.headacheLevel)));
       const { error: intErr } = await supabase.from("interactions").insert({
         id: crypto.randomUUID(),
         workspace_id: workspaceId,
         client_id: clientId,
         kind: "headache",
-        label: "Demo headache log",
+        label: severity === 0 ? "Calm baseline" : "Onboarding headache log",
         severity,
         occurred_at: today.toISOString(),
-        note: null,
+        note: "Carried over from quick-start score preview",
       });
       if (intErr) return false;
     }
@@ -608,43 +534,17 @@ export function savePrivateBurnout(userId: string | null | undefined, entries: B
 }
 
 // ---------------------------------------------------------------------------
-// Public Case Study store (sanitized, client-reviewable snapshot)
+// Public Case Study store (disabled — requires server-backed approval links)
 // ---------------------------------------------------------------------------
 
-function caseStudyKey(shareToken: string): string {
-  return `${CASE_STUDY_KEY_PREFIX}${shareToken}`;
+export function getPublicCaseStudy(_shareToken: string): SanitizedCaseStudy | null {
+  return null;
 }
 
-export function getPublicCaseStudy(shareToken: string): SanitizedCaseStudy | null {
-  if (typeof window === "undefined" || !shareToken) return null;
-  try {
-    const raw = window.localStorage.getItem(caseStudyKey(shareToken));
-    if (!raw) return null;
-    return JSON.parse(raw) as SanitizedCaseStudy;
-  } catch {
-    return null;
-  }
+export function savePublicCaseStudy(_shareToken: string, _study: SanitizedCaseStudy): void {
+  // Intentionally disabled: live public case studies must use server-backed, expiring, revocable links.
 }
 
-export function savePublicCaseStudy(shareToken: string, study: SanitizedCaseStudy): void {
-  if (typeof window === "undefined" || !shareToken) return;
-  try {
-    window.localStorage.setItem(caseStudyKey(shareToken), JSON.stringify(study));
-  } catch {
-    // Ignore storage errors.
-  }
-}
-
-export function approvePublicCaseStudy(shareToken: string, approvedBy: string): SanitizedCaseStudy | null {
-  const existing = getPublicCaseStudy(shareToken);
-  if (!existing) return null;
-  const updated: SanitizedCaseStudy = {
-    ...existing,
-    status: "approved",
-    approved_at: new Date().toISOString(),
-    approved_by: approvedBy.trim() || "Client",
-    updated_at: new Date().toISOString(),
-  };
-  savePublicCaseStudy(shareToken, updated);
-  return updated;
+export function approvePublicCaseStudy(_shareToken: string, _approvedBy: string): SanitizedCaseStudy | null {
+  return null;
 }

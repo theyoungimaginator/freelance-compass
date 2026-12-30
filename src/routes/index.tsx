@@ -35,7 +35,7 @@ export const Route = createFileRoute("/")({
 const FAQ = [
   {
     q: "How is the Client Score calculated?",
-    a: "Every client gets a weighted score from 0 to 100 across 7 factors: Profit, Payment speed, Headache, Completion speed, Scope discipline, Loyalty, and Referrals. Factors without data are left out of both sums, and scores under 50% confidence are labelled 'Not enough data'.",
+    a: "Every client gets a weighted score from 0 to 100 across 7 factors: Profit, Payment speed, Headache, Completion speed, Scope discipline, Loyalty, and Referrals. Factors without data are left out of both sums, and scores under 50% confidence are labelled 'Needs data'.",
   },
   {
     q: "Can clients see their score or my headache logs?",
@@ -235,12 +235,12 @@ function LandingPage() {
                     />
                   </div>
                   <div className="space-y-1">
-                    <Label htmlFor="demo-headache" className="text-xs">Headache (0–3)</Label>
+                    <Label htmlFor="demo-headache" className="text-xs">Headache (0–4)</Label>
                     <Input
                       id="demo-headache"
                       type="number"
                       min={0}
-                      max={3}
+                      max={4}
                       step={1}
                       value={headache}
                       onChange={(e) => setHeadache(e.target.value)}
@@ -284,7 +284,7 @@ function LandingPage() {
                                 {[
                                   v.entry.hourlyRate !== null ? `$${v.entry.hourlyRate}/h` : null,
                                   v.entry.avgDaysLate !== null ? `${v.entry.avgDaysLate}d late` : null,
-                                  v.entry.headacheLevel !== null ? `headache ${v.entry.headacheLevel}/3` : null,
+                                  v.entry.headacheLevel !== null ? `headache ${v.entry.headacheLevel}/4` : null,
                                 ]
                                   .filter(Boolean)
                                   .join(" · ") || "Name only"}
@@ -378,7 +378,7 @@ function LandingPage() {
           <div className="mx-auto max-w-6xl space-y-6 px-4 py-12 sm:px-6 sm:py-16">
             <div className="space-y-1">
               <h2 className="text-xl font-semibold tracking-tight sm:text-2xl">Simple pricing (USD)</h2>
-              <p className="text-sm text-muted-foreground">Billing is not active yet—create a free account to start ranking clients.</p>
+              <p className="text-sm text-muted-foreground">Billing coming soon — start free today to rank your clients.</p>
             </div>
             <div className="grid gap-4 md:grid-cols-3">
               {PLANS.map((plan) => (
@@ -399,9 +399,15 @@ function LandingPage() {
                       </li>
                     ))}
                   </ul>
-                  <Button asChild variant={plan.key === "solo" ? "default" : "outline"} className="mt-5 w-full">
-                    <Link to="/auth">{plan.price === 0 ? "Start free" : `Start with ${plan.name}`}</Link>
-                  </Button>
+                  {plan.price === 0 ? (
+                    <Button asChild variant="outline" className="mt-5 w-full">
+                      <Link to="/auth">Start free</Link>
+                    </Button>
+                  ) : (
+                    <Button type="button" variant="outline" disabled className="mt-5 w-full">
+                      Billing coming soon
+                    </Button>
+                  )}
                 </div>
               ))}
             </div>

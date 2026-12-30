@@ -47,11 +47,11 @@ export interface DepositAdvice {
 }
 
 const TIER_LABELS: Record<TierKey, string> = {
-  keep: "Keep and grow",
-  improve: "Improve",
-  raise: "Raise price",
-  let_go: "Let go",
-  none: "New client / not enough data",
+  keep: "Grow",
+  improve: "Watch",
+  raise: "Reprice",
+  let_go: "Exit review",
+  none: "New client / needs data",
 };
 
 export function adviseDeposit(

@@ -378,7 +378,7 @@ export function buildOutreachSuggestions(
       email: cv.client.email,
       score: scoreText,
       daysQuiet,
-      reason: `Scored ${scoreText} (Keep and grow) · quiet for ${daysQuiet} days`,
+      reason: `Scored ${scoreText} (Grow) · quiet for ${daysQuiet} days`,
       draftSubject: `Quick check-in from ${data.workspace.name}`,
       draftBody: `Hi ${first},\n\nHope things are going well at ${cv.client.name}. It has been a couple of months since our last project together, and I have some availability opening up over the next few weeks.\n\nIf you have anything coming up that could use a hand, I would be happy to share a quick plan.\n\nBest,\n${sender}`,
     });

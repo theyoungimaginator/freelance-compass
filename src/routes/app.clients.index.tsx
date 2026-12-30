@@ -1,5 +1,4 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { addDays } from "date-fns";
 import { Plus } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -22,7 +21,13 @@ import {
 import { isoDate, money } from "@/lib/format";
 import { useLocalExt } from "@/lib/local-ext";
 import { weightsFrom } from "@/lib/metrics";
-import { buildCarryOverPayloads, clearDemoClients, loadDemoClients, type DemoClientEntry } from "@/lib/onboarding";
+import {
+  applyCarryOverPlan,
+  buildCarryOverPayloads,
+  clearDemoClients,
+  loadDemoClients,
+  type DemoClientEntry,
+} from "@/lib/onboarding";
 import type { Weights } from "@/lib/score";
 import { useDb } from "@/lib/store";
 import type { WorkspaceData } from "@/lib/types";
@@ -68,82 +73,13 @@ function Clients({ data }: { data: WorkspaceData }) {
 
   const carryOver = () => {
     const plan = buildCarryOverPayloads(demoClients, data.clients);
-    const now = new Date();
-    const todayIso = isoDate(now);
-    const nowIso = now.toISOString();
-    const endedIso = new Date(now.getTime() + 600 * 60000).toISOString();
-    const usedNumbers = new Set(data.invoices.map((i) => i.number.toUpperCase()));
-    let invSeq = 1001;
-    for (const item of plan.toInsert) {
-      const created = db.insert("clients", item.client);
-      if (item.initialHeadache) {
-        db.insert("interactions", { ...item.initialHeadache, client_id: created.id });
-      }
-      if (item.starterHourlyRate && item.starterHourlyRate > 0) {
-        const rate = Math.round(item.starterHourlyRate * 100) / 100;
-        const daysLate = Math.max(0, Math.round(item.starterDaysLate ?? 0));
-        const dueDate = isoDate(addDays(now, -daysLate));
-        const issueDate = isoDate(addDays(now, -daysLate - 14));
-        const proj = db.insert("projects", {
-          client_id: created.id,
-          name: `${created.name.slice(0, 120)} starter project`,
-          status: "active",
-          billing_type: "hourly",
-          budget: null,
-          hourly_rate: rate,
-          included_revisions: 2,
-          used_revisions: 0,
-          start_date: issueDate,
-          deadline: null,
-        });
-        db.insert("time_entries", {
-          project_id: proj.id,
-          task_id: null,
-          user_id: null,
-          started_at: nowIso,
-          ended_at: endedIso,
-          minutes: 600,
-          note: "Quick-start baseline",
-          billable: true,
-        });
-        let invNumber = `INV-${invSeq++}`;
-        while (usedNumbers.has(invNumber.toUpperCase())) {
-          invNumber = `INV-${invSeq++}`;
-        }
-        usedNumbers.add(invNumber.toUpperCase());
-        const inv = db.insert("invoices", {
-          client_id: created.id,
-          project_id: proj.id,
-          number: invNumber,
-          status: "paid",
-          issue_date: issueDate,
-          due_date: dueDate,
-          paid_at: todayIso,
-          notes: "Carried over from quick-start score preview",
-          tax_rate: 0,
-          public_token: crypto.randomUUID(),
-        });
-        db.insert("invoice_items", {
-          invoice_id: inv.id,
-          description: "Quick-start baseline",
-          quantity: 10,
-          unit_price: rate,
-          position: 0,
-        });
-        const starterAmount = Math.round(rate * 10 * 100) / 100;
-        if (starterAmount > 0) {
-          db.insert("payments", {
-            invoice_id: inv.id,
-            amount: starterAmount,
-            paid_at: todayIso,
-            method: "Quick-start carry-over",
-          });
-        }
-      }
-    }
+    const count = applyCarryOverPlan(plan, {
+      insertClient: (client) => db.insert("clients", client),
+      insertInteraction: (interaction) => db.insert("interactions", interaction),
+    });
     clearDemoClients();
     setDemoClients([]);
-    toast.success(`Carried over ${plan.toInsert.length} ${plan.toInsert.length === 1 ? "client" : "clients"}`, {
+    toast.success(`Carried over ${count} ${count === 1 ? "client" : "clients"}`, {
       description:
         plan.skippedDuplicates.length > 0
           ? `Skipped ${plan.skippedDuplicates.length} duplicate${plan.skippedDuplicates.length === 1 ? "" : "s"}.`

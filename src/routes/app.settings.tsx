@@ -21,7 +21,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { setToolsFlag, useToolsFlag } from "@/lib/flags";
 import { SUPPORTED_CURRENCIES } from "@/lib/money";
-import { PLANS } from "@/lib/plans";
+import { getPlan } from "@/lib/plans";
 import { useDb } from "@/lib/store";
 import { getSupabase } from "@/lib/supabase";
 import { LIST_TABLES, type WorkspaceData } from "@/lib/types";
@@ -50,7 +50,7 @@ function downloadBlob(filename: string, content: string, mime: string) {
 function csvCell(value: unknown): string {
   const s = value === null || value === undefined ? "" : String(value);
   const isPlainNumber = typeof value === "number" && Number.isFinite(value);
-  const safe = !isPlainNumber && /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  const safe = !isPlainNumber && /^[\s]*[=+\-@|\t\r\n]/.test(s) ? `'${s}` : s;
   return `"${safe.replace(/"/g, '""')}"`;
 }
 
@@ -69,7 +69,7 @@ function SettingsView({ data }: { data: WorkspaceData }) {
   const [linkError, setLinkError] = useState<string | null>(null);
   const toolsEnabled = useToolsFlag();
   const currency = (data.workspace.currency || "USD").toUpperCase();
-  const currentPlan = PLANS.find((p) => p.key === data.workspace.plan) ?? PLANS[0];
+  const currentPlan = getPlan(data.workspace.plan);
 
   const exportJson = () => {
     const payload: Record<string, unknown> = {
@@ -99,7 +99,8 @@ function SettingsView({ data }: { data: WorkspaceData }) {
       toast.info("No invoices to export yet");
       return;
     }
-    const csv = toCsv(data.invoices as unknown as Record<string, unknown>[]);
+    const rows = data.invoices.map(({ public_token: _token, ...rest }) => rest as Record<string, unknown>);
+    const csv = toCsv(rows);
     downloadBlob(`clientrank-invoices-${new Date().toISOString().slice(0, 10)}.csv`, csv, "text/csv;charset=utf-8");
     toast.success("Exported invoices CSV");
   };
@@ -217,7 +218,7 @@ function SettingsView({ data }: { data: WorkspaceData }) {
         </div>
       </Panel>
 
-      <Panel title="Plan" aside="Current workspace plan">
+      <Panel title="Plan" aside="Billing coming soon — upgrades are disabled">
         <div className="flex flex-wrap items-start justify-between gap-3 p-3">
           <div className="space-y-1">
             <p className="font-medium">
@@ -227,6 +228,9 @@ function SettingsView({ data }: { data: WorkspaceData }) {
               </span>
             </p>
             <p className="text-xs text-muted-foreground">{currentPlan.blurb}</p>
+            <p className="text-xs text-muted-foreground">
+              Billing coming soon — upgrades are disabled. Plans: Free $0, Solo $29, Studio $39.
+            </p>
           </div>
           <ul className="flex flex-wrap gap-1.5 text-xs text-muted-foreground">
             {currentPlan.features.map((feat) => (
@@ -316,6 +320,20 @@ function DeleteAccountButton() {
         return;
       }
       await supabase.auth.signOut();
+      try {
+        const toClear: string[] = [];
+        for (let i = 0; i < window.localStorage.length; i += 1) {
+          const key = window.localStorage.key(i);
+          if (key && (key.startsWith("clientrank.") || key.startsWith("clientrank:"))) {
+            toClear.push(key);
+          }
+        }
+        for (const key of toClear) {
+          window.localStorage.removeItem(key);
+        }
+      } catch {
+        // Ignore storage restrictions.
+      }
       qc.clear();
       setOpen(false);
       toast.success("Account deleted");

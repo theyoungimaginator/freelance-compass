@@ -6,7 +6,8 @@ export interface Workspace {
   currency: string;
   target_hourly_rate: number;
   payment_link: string | null;
-  plan: string;
+  /** DB plan key. "agency" is displayed as "Studio" in UI. */
+  plan: "free" | "solo" | "agency";
 }
 interface Base {
   id: string;
@@ -64,6 +65,7 @@ export interface Interaction extends Base {
   client_id: string;
   kind: "headache" | "note" | "email" | "call" | "meeting";
   label: string;
+  /** Headache severity on a 0 (calm) to 4 (awful) scale, or null for non-headache interactions. */
   severity: number | null;
   occurred_at: string;
   note: string | null;

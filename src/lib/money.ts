@@ -137,15 +137,15 @@ export function computeInvoiceMinor(params: {
   lateFeeCents?: number | undefined;
   paidCents?: number | undefined;
 }): InvoiceMinorTotals {
-  const subtotalCents = sumMinor(params.items.map((item) => Math.round(item.quantity * item.unitPriceCents)));
+  const subtotalCents = addMinor(...params.items.map((item) => mulMinor(item.unitPriceCents, item.quantity)));
   const discountCents = Math.max(0, Math.round(params.discountCents ?? 0));
-  const taxableCents = Math.max(0, subtotalCents - discountCents);
+  const taxableCents = Math.max(0, subMinor(subtotalCents, discountCents));
   const taxRate = Math.max(0, params.taxRatePct ?? 0);
-  const taxCents = Math.round((taxableCents * taxRate) / 100);
+  const taxCents = pctOfMinor(taxableCents, taxRate);
   const lateFeeCents = Math.max(0, Math.round(params.lateFeeCents ?? 0));
-  const totalCents = taxableCents + taxCents + lateFeeCents;
+  const totalCents = addMinor(taxableCents, taxCents, lateFeeCents);
   const paidCents = Math.max(0, Math.round(params.paidCents ?? 0));
-  const dueCents = Math.max(0, totalCents - paidCents);
+  const dueCents = Math.max(0, subMinor(totalCents, paidCents));
   return {
     subtotalCents,
     discountCents,
