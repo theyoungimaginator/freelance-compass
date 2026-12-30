@@ -106,9 +106,11 @@ export function computeSalaryPlan(
   const currentKey = monthKey(currentMonthStart);
 
   // Sum ONLY actually received payments (never unpaid/sent/draft/void invoices).
+  const voidInvoiceIds = new Set(data.invoices.filter((i) => i.status === "void").map((i) => i.id));
   const byMonth = new Map<string, number>();
   let earliestPaymentMonth: Date | null = null;
   for (const p of data.payments) {
+    if (voidInvoiceIds.has(p.invoice_id)) continue;
     if (!p.paid_at || typeof p.amount !== "number" || p.amount <= 0) continue;
     const pDate = parseISO(p.paid_at.slice(0, 10));
     if (Number.isNaN(pDate.getTime())) continue;

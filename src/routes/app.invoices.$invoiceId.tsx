@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { EmptyState, InvoiceStatus, Page, Panel, WorkspaceGate } from "@/components/bits";
 import { CommitInput, toNumber } from "@/components/commit-input";
+import { DepositAdvisorCard, HeadacheTaxNotice } from "@/components/invoice-advisors";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -21,8 +22,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { useInsights } from "@/hooks/use-insights";
+import type { DepositRuleConfig } from "@/lib/advice";
+import { averageDaysLateForInvoices, DEFAULT_DEPOSIT_SETTINGS, loadDepositSettings } from "@/lib/advisors";
 import { day, isoDate } from "@/lib/format";
 import { downloadInvoiceDocument, planVoidAndReissue } from "@/lib/invoice-pdf";
+import { useLocalExt } from "@/lib/local-ext";
 import { computeInvoiceTotalsMinor, formatMinor, fromMinor, mulMinor, toMinor } from "@/lib/money";
 import {
   buildReminderSchedule,
@@ -43,7 +47,7 @@ export const Route = createFileRoute("/app/invoices/$invoiceId")({
 
 function Editor({ data }: { data: WorkspaceData }) {
   const { invoiceId } = Route.useParams();
-  const { invoices, now } = useInsights(data);
+  const { invoices, ranked, now } = useInsights(data);
   const view = invoices.find((v) => v.invoice.id === invoiceId);
 
   if (!view) {
@@ -64,29 +68,37 @@ function Editor({ data }: { data: WorkspaceData }) {
     );
   }
 
-  return <InvoiceEditor data={data} view={view} now={now} />;
+  return <InvoiceEditor data={data} view={view} ranked={ranked} now={now} />;
 }
 
 function InvoiceEditor({
   data,
   view,
+  ranked,
   now,
 }: {
   data: WorkspaceData;
   view: ReturnType<typeof useInsights>["invoices"][number];
+  ranked: ReturnType<typeof useInsights>["ranked"];
   now: Date;
 }) {
   const db = useDb();
   const navigate = Route.useNavigate();
+  const ext = useLocalExt(data.workspace.id);
   const currency = (data.workspace.currency || "USD").toUpperCase();
 
   const [ladder, setLadder] = useState<ReminderStep[]>(() => DEFAULT_REMINDER_LADDER.map((s) => ({ ...s })));
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
   const [editingStepId, setEditingStepId] = useState<string | null>(null);
+  const [depositSettings, setDepositSettings] = useState(DEFAULT_DEPOSIT_SETTINGS);
 
   useEffect(() => {
     setLadder(loadReminderLadder(data.workspace.id));
   }, [data.workspace.id]);
+
+  useEffect(() => {
+    setDepositSettings(loadDepositSettings());
+  }, []);
 
   const inv = view.invoice;
   const items = data.invoice_items.filter((i) => i.invoice_id === inv.id).sort((a, z) => a.position - z.position);
@@ -94,9 +106,33 @@ function InvoiceEditor({
   const totals = computeInvoiceTotalsMinor(items, inv.tax_rate, paidAmounts, currency);
   const fmt = (minor: number) => formatMinor(minor, currency);
 
+  const clientView = ranked.find((c) => c.client.id === inv.client_id);
+  const clientInvoices = data.invoices.filter((i) => i.client_id === inv.client_id);
+  const avgLate = averageDaysLateForInvoices(clientInvoices, now);
+  const depositRules: DepositRuleConfig = {
+    keep: depositSettings.keep,
+    improve: depositSettings.improve,
+    raise: depositSettings.raise,
+    let_go: depositSettings.let_go,
+    none: depositSettings.none,
+    latenessThresholdDays: depositSettings.lateThresholdDays,
+    latenessBonusPct: depositSettings.lateAddPct,
+  };
+  const clientTier = clientView?.tier ?? { key: "none" as const, label: "Not enough data" };
+
   // SPEC section 5: Sent invoices are never edited directly — void and reissue.
   const locked = inv.status !== "draft";
   const publicPath = `/i/${inv.public_token}`;
+
+  const pausedByLeave = useMemo(() => {
+    if (!ext.pauseRemindersDuringLeave) return false;
+    const todayIso = isoDate(now);
+    return data.leave_periods.some((lp) => {
+      const start = typeof lp["starts_on"] === "string" ? lp["starts_on"].slice(0, 10) : "";
+      const end = typeof lp["ends_on"] === "string" ? lp["ends_on"].slice(0, 10) : start;
+      return Boolean(start && end && start <= todayIso && todayIso <= end);
+    });
+  }, [ext.pauseRemindersDuringLeave, data.leave_periods, now]);
 
   const schedule = useMemo(
     () =>
@@ -111,8 +147,9 @@ function InvoiceEditor({
           paymentLink: data.workspace.payment_link,
         },
         now,
+        { pausedByLeave },
       ),
-    [ladder, inv.status, inv.due_date, inv.number, view.client?.contact_name, view.client?.name, totals.dueMinor, currency, data.workspace.name, data.workspace.payment_link, now],
+    [ladder, inv.status, inv.due_date, inv.number, view.client?.contact_name, view.client?.name, totals.dueMinor, currency, data.workspace.name, data.workspace.payment_link, now, pausedByLeave],
   );
 
   const copyLink = async () => {
@@ -351,6 +388,49 @@ function InvoiceEditor({
             </div>
           </div>
         </Panel>
+
+        <div className="space-y-2">
+          <HeadacheTaxNotice
+            clientName={view.client?.name}
+            score={clientView?.score ?? null}
+            multiplier={clientView?.multiplier ?? null}
+            baseAmountCents={totals.subtotalMinor}
+            currency={currency}
+            onApply={
+              !locked
+                ? (mult) => {
+                    for (const item of items) {
+                      const nextPrice = fromMinor(Math.round(toMinor(item.unit_price, currency) * mult), currency);
+                      db.update("invoice_items", item.id, { unit_price: nextPrice });
+                    }
+                    toast.success(`Applied ${mult.toFixed(2)}× Headache Tax suggestion to draft line items`);
+                  }
+                : undefined
+            }
+          />
+          <DepositAdvisorCard
+            tier={clientTier}
+            avgDaysLate={avgLate}
+            rules={depositRules}
+            baseAmountCents={totals.totalMinor}
+            currency={currency}
+            onApply={
+              !locked
+                ? (pct) => {
+                    const depositCents = Math.round((totals.totalMinor * pct) / 100);
+                    const depositLine = `Deposit due upfront: ${pct}% (${formatMinor(depositCents, currency)}).`;
+                    const existingLines = (inv.notes ?? "")
+                      .split(/\r?\n/)
+                      .map((l) => l.trimEnd())
+                      .filter((l) => l.trim().length > 0 && !/^Deposit due upfront:/i.test(l.trim()));
+                    const nextNotes = [...existingLines, depositLine].join("\n");
+                    db.update("invoices", inv.id, { notes: nextNotes });
+                    toast.success(`Added ${pct}% deposit note to draft invoice`);
+                  }
+                : undefined
+            }
+          />
+        </div>
 
         <Panel title="Line items">
           <div className="space-y-2 p-3">

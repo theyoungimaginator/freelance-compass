@@ -21,10 +21,10 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { useInsights } from "@/hooks/use-insights";
 import { setToolsFlag, useToolsFlag } from "@/lib/flags";
 import { day, hours, isoDate, money, money2 } from "@/lib/format";
 import {
-  approvePublicCaseStudy,
   getPrivateBurnout,
   getPublicCaseStudy,
   savePrivateBurnout,
@@ -33,7 +33,7 @@ import {
   useLocalExt,
   type BurnoutEntry,
 } from "@/lib/local-ext";
-import { computeInsights, rankClients, weightsFrom } from "@/lib/metrics";
+import type { computeInsights, rankClients } from "@/lib/metrics";
 import { useDb } from "@/lib/store";
 import {
   analyzeContractText,
@@ -133,12 +133,8 @@ function CopyButton({ text, label = "Copy draft" }: { text: string; label?: stri
 }
 
 function ToolsWorkspace({ data }: { data: WorkspaceData }) {
-  const now = useMemo(() => new Date(), []);
-  const insights = useMemo(() => computeInsights(data, now), [data, now]);
-  const ranked = useMemo(
-    () => rankClients(insights.clients, weightsFrom(data.score_settings[0]), data, now),
-    [insights.clients, data, now],
-  );
+  const { ranked, now, projects, clients, invoices, weeks, capacity } = useInsights(data);
+  const insights = { projects, clients, invoices, weeks, capacity };
 
   return (
     <Tabs defaultValue="fees" className="min-w-0 space-y-4">
@@ -168,25 +164,25 @@ function ToolsWorkspace({ data }: { data: WorkspaceData }) {
         </TabsList>
       </div>
 
-      <TabsContent value="fees">
+      <TabsContent value="fees" className="min-w-0">
         <FeeLeakTool data={data} />
       </TabsContent>
-      <TabsContent value="goals">
+      <TabsContent value="goals" className="min-w-0">
         <IncomeGoalTool data={data} insights={insights} now={now} />
       </TabsContent>
-      <TabsContent value="price-rise">
+      <TabsContent value="price-rise" className="min-w-0">
         <PriceRiseTool data={data} ranked={ranked} />
       </TabsContent>
-      <TabsContent value="vacation">
+      <TabsContent value="vacation" className="min-w-0">
         <VacationTool data={data} insights={insights} now={now} />
       </TabsContent>
-      <TabsContent value="contract">
+      <TabsContent value="contract" className="min-w-0">
         <ContractReaderTool data={data} />
       </TabsContent>
-      <TabsContent value="burnout">
+      <TabsContent value="burnout" className="min-w-0">
         <BurnoutTool data={data} now={now} />
       </TabsContent>
-      <TabsContent value="case-study">
+      <TabsContent value="case-study" className="min-w-0">
         <CaseStudyTool data={data} insights={insights} />
       </TabsContent>
     </Tabs>
@@ -199,6 +195,7 @@ function ToolsWorkspace({ data }: { data: WorkspaceData }) {
 
 function FeeLeakTool({ data }: { data: WorkspaceData }) {
   const db = useDb();
+  const currency = (data.workspace.currency || "USD").toUpperCase();
   const storageKey = `clientrank.tools.feeRoutes.${data.workspace.id}`;
   // Route rate presets stay in localStorage because payment_fees stores incurred fee rows only.
   // Optional Lovable/Supabase setup: add a fee_routes table later to sync across devices.
@@ -290,26 +287,26 @@ function FeeLeakTool({ data }: { data: WorkspaceData }) {
   );
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-4">
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
         <Stat
           label="Total fees recorded"
-          value={money2(summary.totalLost)}
+          value={money2(summary.totalLost, currency)}
           tone={summary.totalLost > 0 ? "warn" : undefined}
         />
-        <Stat label="Avg lost per month" value={money2(summary.avgMonthlyLost)} />
+        <Stat label="Avg lost per month" value={money2(summary.avgMonthlyLost, currency)} />
         <Stat
           label="Cheapest route fee"
-          value={comparison.cheapest ? money2(comparison.cheapest.totalFee) : "—"}
+          value={comparison.cheapest ? money2(comparison.cheapest.totalFee, currency) : "—"}
           note={comparison.cheapest ? comparison.cheapest.routeName : "Add routes below"}
           tone={comparison.cheapest ? "good" : undefined}
         />
       </div>
 
       <Panel title="Compare your payment routes" aside="Enter your own rates — no prices hardcoded">
-        <div className="space-y-4 p-3">
+        <div className="min-w-0 space-y-4 p-3">
           <div className="max-w-xs space-y-1.5">
-            <Label htmlFor="fee-compare-amt">Payment amount to compare (USD)</Label>
+            <Label htmlFor="fee-compare-amt">Payment amount to compare ({currency})</Label>
             <Input
               id="fee-compare-amt"
               type="number"
@@ -326,7 +323,7 @@ function FeeLeakTool({ data }: { data: WorkspaceData }) {
               find the cheapest option.
             </p>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="max-w-full overflow-x-auto">
               <table className="w-full text-left text-sm">
                 <thead className="border-b text-xs text-muted-foreground">
                   <tr>
@@ -352,22 +349,22 @@ function FeeLeakTool({ data }: { data: WorkspaceData }) {
                         ) : null}
                       </td>
                       <td className="num py-2 pr-3 text-right text-muted-foreground">
-                        {money2(r.platformFee)}
+                        {money2(r.platformFee, currency)}
                       </td>
                       <td className="num py-2 pr-3 text-right text-muted-foreground">
-                        {money2(r.processorFee)}
+                        {money2(r.processorFee, currency)}
                       </td>
                       <td className="num py-2 pr-3 text-right text-muted-foreground">
-                        {money2(r.transferFee)}
+                        {money2(r.transferFee, currency)}
                       </td>
                       <td className="num py-2 pr-3 text-right text-muted-foreground">
-                        {money2(r.fxFee)}
+                        {money2(r.fxFee, currency)}
                       </td>
                       <td className="num py-2 pr-3 text-right font-medium">
-                        {money2(r.totalFee)}{" "}
+                        {money2(r.totalFee, currency)}{" "}
                         <span className="text-xs text-muted-foreground">({r.effectivePct}%)</span>
                       </td>
-                      <td className="num py-2 pr-3 text-right">{money2(r.netAmount)}</td>
+                      <td className="num py-2 pr-3 text-right">{money2(r.netAmount, currency)}</td>
                       <td className="py-2 text-right">
                         <Button
                           variant="ghost"
@@ -387,16 +384,18 @@ function FeeLeakTool({ data }: { data: WorkspaceData }) {
                   Using{" "}
                   <strong className="text-foreground">{comparison.cheapest?.routeName}</strong>{" "}
                   saves{" "}
-                  <strong className="num text-primary">{money2(comparison.savingsVsWorst)}</strong>{" "}
+                  <strong className="num text-primary">
+                    {money2(comparison.savingsVsWorst, currency)}
+                  </strong>{" "}
                   vs your priciest route on{" "}
-                  <span className="num">{money2(Number(compareAmount) || 0)}</span>.
+                  <span className="num">{money2(Number(compareAmount) || 0, currency)}</span>.
                 </p>
               ) : null}
             </div>
           )}
 
           <form onSubmit={addRoute} className="grid gap-2 border-t pt-3 sm:grid-cols-6">
-            <div className="space-y-1 sm:col-span-2">
+            <div className="min-w-0 space-y-1 sm:col-span-2">
               <Label htmlFor="route-name">Route label</Label>
               <Input
                 id="route-name"
@@ -405,7 +404,7 @@ function FeeLeakTool({ data }: { data: WorkspaceData }) {
                 onChange={(e) => setNewRouteName(e.target.value)}
               />
             </div>
-            <div className="space-y-1">
+            <div className="min-w-0 space-y-1">
               <Label htmlFor="route-plat">Platform %</Label>
               <Input
                 id="route-plat"
@@ -416,7 +415,7 @@ function FeeLeakTool({ data }: { data: WorkspaceData }) {
                 onChange={(e) => setPlatformPct(e.target.value)}
               />
             </div>
-            <div className="space-y-1">
+            <div className="min-w-0 space-y-1">
               <Label htmlFor="route-proc">Processor %</Label>
               <Input
                 id="route-proc"
@@ -427,8 +426,8 @@ function FeeLeakTool({ data }: { data: WorkspaceData }) {
                 onChange={(e) => setProcessorPct(e.target.value)}
               />
             </div>
-            <div className="space-y-1">
-              <Label htmlFor="route-proc-fix">Proc. fixed $</Label>
+            <div className="min-w-0 space-y-1">
+              <Label htmlFor="route-proc-fix">Proc. fixed ({currency})</Label>
               <Input
                 id="route-proc-fix"
                 type="number"
@@ -438,8 +437,8 @@ function FeeLeakTool({ data }: { data: WorkspaceData }) {
                 onChange={(e) => setProcessorFixed(e.target.value)}
               />
             </div>
-            <div className="space-y-1">
-              <Label htmlFor="route-xfer">Transfer $</Label>
+            <div className="min-w-0 space-y-1">
+              <Label htmlFor="route-xfer">Transfer ({currency})</Label>
               <Input
                 id="route-xfer"
                 type="number"
@@ -449,7 +448,7 @@ function FeeLeakTool({ data }: { data: WorkspaceData }) {
                 onChange={(e) => setTransferFixed(e.target.value)}
               />
             </div>
-            <div className="space-y-1">
+            <div className="min-w-0 space-y-1">
               <Label htmlFor="route-fx">FX %</Label>
               <Input
                 id="route-fx"
@@ -469,23 +468,26 @@ function FeeLeakTool({ data }: { data: WorkspaceData }) {
         </div>
       </Panel>
 
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Panel title="Lost by month">
+      <div className="grid min-w-0 gap-4 lg:grid-cols-2">
+        <Panel title="Lost by month" className="min-w-0">
           {summary.lostByMonth.length === 0 ? (
             <p className="p-3 text-sm text-muted-foreground">No fees logged yet.</p>
           ) : (
             <div className="divide-y">
               {summary.lostByMonth.map((m) => (
-                <div key={m.month} className="flex items-center justify-between px-3 py-2 text-sm">
-                  <span className="num">{m.month}</span>
-                  <span className="num font-medium">{money2(m.total)}</span>
+                <div
+                  key={m.month}
+                  className="flex items-center justify-between gap-2 px-3 py-2 text-sm"
+                >
+                  <span className="num min-w-0 truncate">{m.month}</span>
+                  <span className="num shrink-0 font-medium">{money2(m.total, currency)}</span>
                 </div>
               ))}
             </div>
           )}
         </Panel>
 
-        <Panel title="Lost by client">
+        <Panel title="Lost by client" className="min-w-0">
           {summary.lostByClient.length === 0 ? (
             <p className="p-3 text-sm text-muted-foreground">
               Link recorded fees to a payment to attribute them per client.
@@ -495,10 +497,10 @@ function FeeLeakTool({ data }: { data: WorkspaceData }) {
               {summary.lostByClient.map((c) => (
                 <div
                   key={c.clientId}
-                  className="flex items-center justify-between px-3 py-2 text-sm"
+                  className="flex items-center justify-between gap-2 px-3 py-2 text-sm"
                 >
-                  <span>{c.clientName}</span>
-                  <span className="num font-medium">{money2(c.total)}</span>
+                  <span className="min-w-0 truncate">{c.clientName}</span>
+                  <span className="num shrink-0 font-medium">{money2(c.total, currency)}</span>
                 </div>
               ))}
             </div>
@@ -508,7 +510,7 @@ function FeeLeakTool({ data }: { data: WorkspaceData }) {
 
       <Panel title="Record payment fee" aside="Saved to payment_fees">
         <form onSubmit={addFeeRow} className="grid gap-2 p-3 sm:grid-cols-4">
-          <div className="space-y-1">
+          <div className="min-w-0 space-y-1">
             <Label htmlFor="fee-prov">Route / provider</Label>
             <Input
               id="fee-prov"
@@ -517,8 +519,8 @@ function FeeLeakTool({ data }: { data: WorkspaceData }) {
               onChange={(e) => setFeeProvider(e.target.value)}
             />
           </div>
-          <div className="space-y-1">
-            <Label htmlFor="fee-amt">Fee amount (USD)</Label>
+          <div className="min-w-0 space-y-1">
+            <Label htmlFor="fee-amt">Fee amount ({currency})</Label>
             <Input
               id="fee-amt"
               type="number"
@@ -528,7 +530,7 @@ function FeeLeakTool({ data }: { data: WorkspaceData }) {
               onChange={(e) => setFeeAmount(e.target.value)}
             />
           </div>
-          <div className="space-y-1">
+          <div className="min-w-0 space-y-1">
             <Label htmlFor="fee-date">Date</Label>
             <Input
               id="fee-date"
@@ -537,13 +539,13 @@ function FeeLeakTool({ data }: { data: WorkspaceData }) {
               onChange={(e) => setFeeDate(e.target.value)}
             />
           </div>
-          <div className="space-y-1">
+          <div className="min-w-0 space-y-1">
             <Label htmlFor="fee-payment">Payment (optional)</Label>
             <select
               id="fee-payment"
               value={feePaymentId}
               onChange={(e) => setFeePaymentId(e.target.value)}
-              className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
+              className="flex h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
             >
               <option value="">Unassigned</option>
               {data.payments.map((p) => {
@@ -551,7 +553,7 @@ function FeeLeakTool({ data }: { data: WorkspaceData }) {
                 const client = inv ? data.clients.find((c) => c.id === inv.client_id) : undefined;
                 return (
                   <option key={p.id} value={p.id}>
-                    {client?.name ?? "Client"} · {money(p.amount)} ({p.paid_at})
+                    {client?.name ?? "Client"} · {money(p.amount, currency)} ({p.paid_at})
                   </option>
                 );
               })}
@@ -572,7 +574,7 @@ function FeeLeakTool({ data }: { data: WorkspaceData }) {
                   <span className="text-xs text-muted-foreground">{day(r.incurredOn)}</span>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
-                  <span className="num">{money2(r.amount)}</span>
+                  <span className="num">{money2(r.amount, currency)}</span>
                   <Button
                     variant="ghost"
                     size="icon-sm"
@@ -605,6 +607,7 @@ function IncomeGoalTool({
   now: Date;
 }) {
   const db = useDb();
+  const currency = (data.workspace.currency || "USD").toUpperCase();
   const savedGoal = data.goals.find((g) => g["kind"] === "monthly_income");
   const initialMonthlyTarget = savedGoal
     ? String(savedGoal["target_amount"] ?? 8000)
@@ -679,14 +682,14 @@ function IncomeGoalTool({
   };
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-4">
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <Stat label="Monthly target" value={money(plan.monthlyTarget)} />
-        <Stat label="Avg monthly income" value={money(plan.avgMonthlyIncome)} />
+        <Stat label="Monthly target" value={money(plan.monthlyTarget, currency)} />
+        <Stat label="Avg monthly income" value={money(plan.avgMonthlyIncome, currency)} />
         <Stat
           label="Monthly gap"
-          value={money(plan.monthlyGap)}
-          note={plan.monthlyGap > 0 ? `${money(plan.annualGap)} / year` : "On target"}
+          value={money(plan.monthlyGap, currency)}
+          note={plan.monthlyGap > 0 ? `${money(plan.annualGap, currency)} / year` : "On target"}
           tone={plan.monthlyGap > 0 ? "warn" : "good"}
         />
         <Stat
@@ -706,8 +709,8 @@ function IncomeGoalTool({
         }
       >
         <div className="grid gap-3 p-3 sm:grid-cols-3">
-          <div className="space-y-1">
-            <Label htmlFor="goal-target">Monthly target (USD)</Label>
+          <div className="min-w-0 space-y-1">
+            <Label htmlFor="goal-target">Monthly target ({currency})</Label>
             <Input
               id="goal-target"
               type="number"
@@ -716,8 +719,8 @@ function IncomeGoalTool({
               onChange={(e) => setMonthlyTarget(e.target.value)}
             />
           </div>
-          <div className="space-y-1">
-            <Label htmlFor="goal-avg">Avg monthly income (USD)</Label>
+          <div className="min-w-0 space-y-1">
+            <Label htmlFor="goal-avg">Avg monthly income ({currency})</Label>
             <Input
               id="goal-avg"
               type="number"
@@ -726,7 +729,7 @@ function IncomeGoalTool({
               onChange={(e) => setAvgIncome(e.target.value)}
             />
           </div>
-          <div className="space-y-1">
+          <div className="min-w-0 space-y-1">
             <Label htmlFor="goal-cap">Weekly capacity (hours)</Label>
             <Input
               id="goal-cap"
@@ -736,7 +739,7 @@ function IncomeGoalTool({
               onChange={(e) => setCapacity(e.target.value)}
             />
           </div>
-          <div className="space-y-1">
+          <div className="min-w-0 space-y-1">
             <Label htmlFor="goal-bill">Billable hours / week</Label>
             <Input
               id="goal-bill"
@@ -746,7 +749,7 @@ function IncomeGoalTool({
               onChange={(e) => setBillableWk(e.target.value)}
             />
           </div>
-          <div className="space-y-1">
+          <div className="min-w-0 space-y-1">
             <Label htmlFor="goal-unpaid">Unpaid hours / week</Label>
             <Input
               id="goal-unpaid"
@@ -756,8 +759,8 @@ function IncomeGoalTool({
               onChange={(e) => setUnpaidWk(e.target.value)}
             />
           </div>
-          <div className="space-y-1">
-            <Label htmlFor="goal-rate">Current hourly rate (USD)</Label>
+          <div className="min-w-0 space-y-1">
+            <Label htmlFor="goal-rate">Current hourly rate ({currency})</Label>
             <Input
               id="goal-rate"
               type="number"
@@ -766,8 +769,8 @@ function IncomeGoalTool({
               onChange={(e) => setRate(e.target.value)}
             />
           </div>
-          <div className="space-y-1">
-            <Label htmlFor="goal-ret">Avg retainer / month</Label>
+          <div className="min-w-0 space-y-1">
+            <Label htmlFor="goal-ret">Avg retainer / month ({currency})</Label>
             <Input
               id="goal-ret"
               type="number"
@@ -776,8 +779,8 @@ function IncomeGoalTool({
               onChange={(e) => setAvgRetainer(e.target.value)}
             />
           </div>
-          <div className="space-y-1">
-            <Label htmlFor="goal-proj">Avg project value</Label>
+          <div className="min-w-0 space-y-1">
+            <Label htmlFor="goal-proj">Avg project value ({currency})</Label>
             <Input
               id="goal-proj"
               type="number"
@@ -786,7 +789,7 @@ function IncomeGoalTool({
               onChange={(e) => setAvgProject(e.target.value)}
             />
           </div>
-          <div className="space-y-1">
+          <div className="min-w-0 space-y-1">
             <Label htmlFor="goal-proj-h">Avg project hours</Label>
             <Input
               id="goal-proj-h"
@@ -806,7 +809,7 @@ function IncomeGoalTool({
               key={o.key}
               className="grid gap-2 p-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"
             >
-              <div className="space-y-0.5">
+              <div className="min-w-0 space-y-0.5">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-medium">{o.label}</span>
                   <span
@@ -821,12 +824,16 @@ function IncomeGoalTool({
                   </span>
                 </div>
                 <p className="text-xs text-muted-foreground">{o.description}</p>
-                <p className="font-mono text-xs text-muted-foreground">{o.arithmetic}</p>
+                <p className="break-words font-mono text-xs text-muted-foreground">
+                  {o.arithmetic}
+                </p>
               </div>
               <div className="text-left sm:text-right">
                 <div className="num text-lg font-medium">
-                  {o.key === "price" ? money2(o.needed) : o.needed}{" "}
-                  <span className="text-xs font-normal text-muted-foreground">{o.unit}</span>
+                  {o.key === "price" ? money2(o.needed, currency) : o.needed}{" "}
+                  <span className="text-xs font-normal text-muted-foreground">
+                    {o.key === "price" ? `+${currency}/hr` : o.unit}
+                  </span>
                 </div>
                 <div className="num text-xs text-muted-foreground">
                   {hours(o.projectedWeeklyHours)} / {hours(plan.weeklyCapacityHours)} wk
@@ -851,9 +858,13 @@ function PriceRiseTool({
   data: WorkspaceData;
   ranked: ReturnType<typeof rankClients>;
 }) {
-  const [risePct, setRisePct] = useState("15");
+  const currency = (data.workspace.currency || "USD").toUpperCase();
+  const ext = useLocalExt(data.workspace.id);
+  const [risePct, setRisePct] = useState(() => {
+    const saved = Object.values(ext.priceRiseScenarios)[0]?.increasePct;
+    return typeof saved === "number" && Number.isFinite(saved) ? String(saved) : "15";
+  });
   const [effectiveDate, setEffectiveDate] = useState(isoDate(addDays(new Date(), 30)));
-  const [churnMap, setChurnMap] = useState<Record<string, number>>({});
   const [selectedClientId, setSelectedClientId] = useState<string>("");
 
   const inputs = useMemo(
@@ -866,9 +877,11 @@ function PriceRiseTool({
         score: r.score,
         profitFactor: r.factors.profit,
         hoursPerMonth: Math.round((r.hours / 6) * 10) / 10,
-        churnChancePct: churnMap[r.client.id] ?? (r.score !== null && r.score >= 75 ? 10 : 25),
+        churnChancePct:
+          ext.priceRiseScenarios[r.client.id]?.churnPct ??
+          (r.score !== null && r.score >= 75 ? 10 : 25),
       })),
-    [ranked, churnMap],
+    [ranked, ext.priceRiseScenarios],
   );
 
   const sim = useMemo(() => simulatePriceRise(inputs, Number(risePct) || 0), [inputs, risePct]);
@@ -900,26 +913,26 @@ function PriceRiseTool({
   }
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-4">
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <Stat label="Current est. monthly" value={money(sim.currentTotalMonthly)} />
+        <Stat label="Current est. monthly" value={money(sim.currentTotalMonthly, currency)} />
         <Stat
           label="Expected after churn"
-          value={money(sim.expectedTotalMonthly)}
+          value={money(sim.expectedTotalMonthly, currency)}
           tone={sim.expectedMonthlyDelta >= 0 ? "good" : "warn"}
         />
         <Stat
           label="Expected monthly delta"
-          value={`${sim.expectedMonthlyDelta >= 0 ? "+" : ""}${money(sim.expectedMonthlyDelta)}`}
+          value={`${sim.expectedMonthlyDelta >= 0 ? "+" : ""}${money(sim.expectedMonthlyDelta, currency)}`}
           tone={sim.expectedMonthlyDelta >= 0 ? "good" : "bad"}
         />
         <Stat label="Expected hours freed" value={hours(sim.expectedHoursFreed)} note="Per month" />
       </div>
 
       <Panel title="Simulate price rise" aside="Never edits active contracts">
-        <div className="space-y-3 p-3">
+        <div className="min-w-0 space-y-3 p-3">
           <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-1">
+            <div className="min-w-0 space-y-1">
               <Label htmlFor="pr-pct">Increase percentage (%)</Label>
               <Input
                 id="pr-pct"
@@ -928,10 +941,25 @@ function PriceRiseTool({
                 max={200}
                 step="1"
                 value={risePct}
-                onChange={(e) => setRisePct(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setRisePct(val);
+                  const nextIncrease = Math.max(0, Number(val) || 0);
+                  if (Object.keys(ext.priceRiseScenarios).length > 0) {
+                    updateLocalExt(data.workspace.id, (prev) => ({
+                      ...prev,
+                      priceRiseScenarios: Object.fromEntries(
+                        Object.entries(prev.priceRiseScenarios).map(([id, s]) => [
+                          id,
+                          { ...s, increasePct: nextIncrease },
+                        ]),
+                      ),
+                    }));
+                  }
+                }}
               />
             </div>
-            <div className="space-y-1">
+            <div className="min-w-0 space-y-1">
               <Label htmlFor="pr-date">Effective date</Label>
               <Input
                 id="pr-date"
@@ -942,7 +970,7 @@ function PriceRiseTool({
             </div>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="max-w-full overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead className="border-b text-xs text-muted-foreground">
                 <tr>
@@ -975,7 +1003,7 @@ function PriceRiseTool({
                         {row.score !== null ? Math.round(row.score) : "—"}
                       </td>
                       <td className="num py-2 pr-3 text-right">
-                        {money(row.currentMonthlyRevenue)}
+                        {money(row.currentMonthlyRevenue, currency)}
                       </td>
                       <td className="py-2 pr-3 text-right">
                         <Input
@@ -985,16 +1013,27 @@ function PriceRiseTool({
                           max={100}
                           className="ml-auto h-8 w-20 text-right"
                           value={row.churnChancePct}
-                          onChange={(e) =>
-                            setChurnMap((prev) => ({
+                          onChange={(e) => {
+                            const nextChurn = Math.max(
+                              0,
+                              Math.min(100, Number(e.target.value) || 0),
+                            );
+                            const nextIncrease = Math.max(0, Number(risePct) || 0);
+                            updateLocalExt(data.workspace.id, (prev) => ({
                               ...prev,
-                              [row.id]: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
-                            }))
-                          }
+                              priceRiseScenarios: {
+                                ...prev.priceRiseScenarios,
+                                [row.id]: {
+                                  increasePct: nextIncrease,
+                                  churnPct: nextChurn,
+                                },
+                              },
+                            }));
+                          }}
                         />
                       </td>
                       <td className="num py-2 pr-3 text-right font-medium">
-                        {money(row.expectedRevenue)}
+                        {money(row.expectedRevenue, currency)}
                       </td>
                       <td className="py-2 text-right">
                         <Button
@@ -1020,7 +1059,7 @@ function PriceRiseTool({
           aside={<CopyButton text={draft} label="Copy notice" />}
         >
           <div className="space-y-2 p-3">
-            <pre className="whitespace-pre-wrap bg-muted/40 px-3 py-2.5 font-sans text-sm leading-relaxed">
+            <pre className="whitespace-pre-wrap break-words bg-muted/40 px-3 py-2.5 font-sans text-sm leading-relaxed">
               {draft}
             </pre>
             <p className="text-xs text-muted-foreground">
@@ -1048,10 +1087,11 @@ function VacationTool({
   now: Date;
 }) {
   const db = useDb();
+  const ext = useLocalExt(data.workspace.id);
+  const pauseReminders = ext.pauseRemindersDuringLeave;
   const [label, setLabel] = useState("Time off");
   const [startsOn, setStartsOn] = useState(isoDate(addDays(now, 14)));
   const [endsOn, setEndsOn] = useState(isoDate(addDays(now, 21)));
-  const [pauseReminders, setPauseReminders] = useState(false);
 
   const deadlines = useMemo<DeadlineItem[]>(() => {
     const items: DeadlineItem[] = [];
@@ -1108,15 +1148,15 @@ function VacationTool({
   };
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-4">
       <Panel title="Plan leave dates" aside="Synced with Dry-spell radar via leave_periods">
         <div className="space-y-3 p-3">
           <div className="grid gap-3 sm:grid-cols-3">
-            <div className="space-y-1">
+            <div className="min-w-0 space-y-1">
               <Label htmlFor="vac-label">Label</Label>
               <Input id="vac-label" value={label} onChange={(e) => setLabel(e.target.value)} />
             </div>
-            <div className="space-y-1">
+            <div className="min-w-0 space-y-1">
               <Label htmlFor="vac-start">Start date</Label>
               <Input
                 id="vac-start"
@@ -1125,7 +1165,7 @@ function VacationTool({
                 onChange={(e) => setStartsOn(e.target.value)}
               />
             </div>
-            <div className="space-y-1">
+            <div className="min-w-0 space-y-1">
               <Label htmlFor="vac-end">End date</Label>
               <Input
                 id="vac-end"
@@ -1140,7 +1180,13 @@ function VacationTool({
             <label className="flex cursor-pointer items-center gap-2 text-sm">
               <Checkbox
                 checked={pauseReminders}
-                onCheckedChange={(v) => setPauseReminders(v === true)}
+                onCheckedChange={(v) => {
+                  const next = v === true;
+                  updateLocalExt(data.workspace.id, (prev) => ({
+                    ...prev,
+                    pauseRemindersDuringLeave: next,
+                  }));
+                }}
               />
               Pause reminders while away (optional)
             </label>
@@ -1148,6 +1194,11 @@ function VacationTool({
               <Plus /> Save leave period
             </Button>
           </div>
+          <p className="text-xs text-muted-foreground">
+            {pauseReminders
+              ? "Polite Reminder Ladder pauses during active leave periods."
+              : "When enabled, active leave periods pause the Polite Reminder Ladder."}
+          </p>
           <p className="text-xs text-muted-foreground">
             {plan.leaveWorkdays} working {plan.leaveWorkdays === 1 ? "day" : "days"} off (Mon–Fri).
             {plan.clashes.length > 0
@@ -1165,7 +1216,7 @@ function VacationTool({
                 key={c.item.id}
                 className="grid gap-1 px-3 py-2.5 text-sm sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"
               >
-                <div>
+                <div className="min-w-0">
                   <span className="font-medium">{c.item.title}</span>{" "}
                   <span className="text-xs text-muted-foreground">
                     · {c.item.clientName} ({c.item.kind})
@@ -1187,13 +1238,13 @@ function VacationTool({
             {plan.notices.map((n) => (
               <div key={n.clientId} className="space-y-2 p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
+                  <div className="min-w-0">
                     <p className="font-medium">{n.clientName}</p>
                     <p className="text-xs text-muted-foreground">{n.subject}</p>
                   </div>
                   <CopyButton text={`${n.subject}\n\n${n.body}`} label="Copy notice" />
                 </div>
-                <pre className="whitespace-pre-wrap bg-muted/40 px-3 py-2.5 font-sans text-sm leading-relaxed">
+                <pre className="whitespace-pre-wrap break-words bg-muted/40 px-3 py-2.5 font-sans text-sm leading-relaxed">
                   {n.body}
                 </pre>
               </div>
@@ -1212,7 +1263,7 @@ function VacationTool({
                 key={lp.id}
                 className="flex items-center justify-between gap-2 px-3 py-2 text-sm"
               >
-                <div>
+                <div className="min-w-0 truncate">
                   <span className="font-medium">{String(lp["label"] ?? "Leave")}</span>{" "}
                   <span className="num text-xs text-muted-foreground">
                     {String(lp["starts_on"] ?? "")} – {String(lp["ends_on"] ?? "")}
@@ -1288,7 +1339,7 @@ function ContractReaderTool({ data }: { data: WorkspaceData }) {
   };
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-4">
       <div className="flex items-start gap-2 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-xs">
         <FileWarning className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden="true" />
         <div>
@@ -1308,17 +1359,18 @@ function ContractReaderTool({ data }: { data: WorkspaceData }) {
       >
         <div className="space-y-3 p-3">
           <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-1">
+            <div className="min-w-0 space-y-1">
               <Label htmlFor="contract-title">Label</Label>
               <Input id="contract-title" value={title} onChange={(e) => setTitle(e.target.value)} />
             </div>
-            <div className="space-y-1">
+            <div className="min-w-0 space-y-1">
               <Label htmlFor="contract-file">Upload (.txt, .md, .csv, .pdf, .docx · max 5 MB)</Label>
-              <div className="flex items-center gap-2">
+              <div className="flex min-w-0 items-center gap-2">
                 <Input
                   id="contract-file"
                   type="file"
                   accept=".txt,.md,.csv,.pdf,.docx"
+                  className="min-w-0 flex-1"
                   disabled={extracting}
                   onChange={(e) => void handleFile(e)}
                 />
@@ -1383,12 +1435,12 @@ function ContractReaderTool({ data }: { data: WorkspaceData }) {
                         Quote verified in text
                       </span>
                     </div>
-                    <blockquote className="border-l-2 border-border pl-3 text-sm italic text-muted-foreground">
+                    <blockquote className="break-words border-l-2 border-border pl-3 text-sm italic text-muted-foreground">
                       {flag.quote}
                     </blockquote>
-                    <p className="text-sm">{flag.explanation}</p>
+                    <p className="break-words text-sm">{flag.explanation}</p>
                     <div className="flex flex-wrap items-start justify-between gap-2 bg-muted/40 px-3 py-2 text-xs">
-                      <div className="min-w-0 flex-1">
+                      <div className="min-w-0 flex-1 break-words">
                         <span className="font-medium text-foreground">Suggested wording: </span>
                         {flag.suggestedWording}
                       </div>
@@ -1550,7 +1602,7 @@ function BurnoutTool({ data, now }: { data: WorkspaceData; now: Date }) {
   );
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-4">
       <div className="flex items-start gap-2 rounded-lg border bg-secondary px-3 py-2 text-xs">
         <Lock className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
         <div>
@@ -1882,21 +1934,6 @@ function CaseStudyTool({
     toast.success("Client approval link ready");
   };
 
-  const handleSimulateApproval = () => {
-    if (!draft?.approvalToken) return;
-    const nowIso = new Date().toISOString();
-    const res = recordClientApproval(draft, draft.approvalToken, nowIso);
-    if (res.ok) {
-      setDraft(res.study);
-      approvePublicCaseStudy(draft.approvalToken, "Client");
-      if (savedStudyId)
-        db.update("case_studies", savedStudyId, { status: res.study.approvalStatus });
-      toast.success("Client approval recorded — ready to publish");
-    } else {
-      toast.error(res.error);
-    }
-  };
-
   const handlePublish = () => {
     if (!draft) return;
     const res = publishCaseStudy(draft, new Date().toISOString());
@@ -1957,7 +1994,7 @@ function CaseStudyTool({
   }
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-4">
       <Panel title="Draft portfolio case study" aside="Private figures always stripped">
         <div className="space-y-3 p-3">
           <div className="space-y-1">
@@ -1966,7 +2003,7 @@ function CaseStudyTool({
               id="cs-project"
               value={selectedProjectId}
               onChange={(e) => setSelectedProjectId(e.target.value)}
-              className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
+              className="flex h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
             >
               {projects.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -2082,18 +2119,13 @@ function CaseStudyTool({
                 </>
               ) : null}
               {draft.approvalStatus === "awaiting_approval" ? (
-                <>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => syncFromPublicApproval(true)}
-                  >
-                    <RefreshCw className="size-3.5" /> Check approval
-                  </Button>
-                  <Button variant="outline" size="sm" onClick={handleSimulateApproval}>
-                    Mark client approved
-                  </Button>
-                </>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => syncFromPublicApproval(true)}
+                >
+                  <RefreshCw className="size-3.5" /> Refresh approval status
+                </Button>
               ) : null}
               <Button
                 size="sm"

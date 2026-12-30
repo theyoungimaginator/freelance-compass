@@ -87,19 +87,15 @@ function Review({ data }: { data: WorkspaceData }) {
 
   const toggleSnooze = (row: ReviewRow) => {
     const existing = reviewLookup.get(`${row.kind}:${row.refId}`);
-    if (existing) {
-      db.update("review_items", existing.id, { done: !existing.done });
-      toast.success(existing.done ? "Restored to this week's review" : "Snoozed for this week");
-    } else {
-      db.insert("review_items", {
-        week_start: weekStart,
-        kind: row.kind,
-        ref_id: row.refId,
-        title: row.title,
-        done: true,
-      });
-      toast.success("Snoozed for this week");
-    }
+    const nextDone = !existing?.done;
+    db.upsertReviewItem({
+      week_start: weekStart,
+      kind: row.kind,
+      ref_id: row.refId,
+      title: row.title,
+      done: nextDone,
+    });
+    toast.success(nextDone ? "Snoozed for this week" : "Restored to this week's review");
   };
 
   const blocks = useMemo(() => {

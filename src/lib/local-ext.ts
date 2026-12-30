@@ -164,6 +164,8 @@ const SSR_DEFAULT_EXT: LocalExt = createDefaultLocalExt();
 const EXT_EVENT = "clientrank-ext";
 const EXT_KEY_PREFIX = "clientrank.ext.v1.";
 const DEMO_KEY = "clientrank.demo_clients.v1";
+const ONBOARDING_DEMO_KEY = "clientrank.onboarding.demo_clients.v1";
+const ONBOARDING_PRESET_KEY = "clientrank.onboarding.preset.v1";
 const BURNOUT_KEY_PREFIX = "clientrank.private.burnout.v1.";
 const CASE_STUDY_KEY_PREFIX = "clientrank.public_case_studies.v1.";
 
@@ -291,22 +293,80 @@ export interface LandingDemoState {
   preset?: PresetKey;
 }
 
+const ONBOARDING_PRESET_MAP: Record<string, PresetKey> = {
+  cash: "cash_now",
+  peace: "peace_of_mind",
+  grow: "grow_revenue",
+  balanced: "balanced",
+  cash_now: "cash_now",
+  peace_of_mind: "peace_of_mind",
+  grow_revenue: "grow_revenue",
+};
+
+function mapDemoClient(raw: unknown): LandingDemoClient | null {
+  if (!raw || typeof raw !== "object") return null;
+  const c = raw as Record<string, unknown>;
+  if (typeof c["name"] !== "string" || c["name"].trim().length === 0) return null;
+  const out: LandingDemoClient = { name: c["name"] };
+  if (typeof c["hourlyRate"] === "number" && Number.isFinite(c["hourlyRate"])) out.hourlyRate = c["hourlyRate"];
+  if (typeof c["avgDaysLate"] === "number" && Number.isFinite(c["avgDaysLate"])) out.avgDaysLate = c["avgDaysLate"];
+  if (typeof c["headacheLevel"] === "number" && Number.isFinite(c["headacheLevel"])) out.headacheLevel = c["headacheLevel"];
+  if (typeof c["revenue"] === "number" && Number.isFinite(c["revenue"])) out.revenue = c["revenue"];
+  if (typeof c["hours"] === "number" && Number.isFinite(c["hours"])) out.hours = c["hours"];
+  if (typeof c["notes"] === "string" || c["notes"] === null) out.notes = c["notes"];
+  return out;
+}
+
 export function getLandingDemo(): LandingDemoState {
   if (typeof window === "undefined") return { clients: [] };
+  let clients: LandingDemoClient[] = [];
+  let preset: PresetKey | undefined;
+
   try {
-    const raw = window.localStorage.getItem(DEMO_KEY);
-    if (!raw) return { clients: [] };
-    const parsed = JSON.parse(raw) as Partial<LandingDemoState>;
-    const clients = Array.isArray(parsed.clients)
-      ? parsed.clients.filter((c) => typeof c?.name === "string" && c.name.trim().length > 0).slice(0, 3)
-      : [];
-    return {
-      clients,
-      ...(parsed.preset ? { preset: parsed.preset } : {}),
-    };
+    const onboardingRaw = window.localStorage.getItem(ONBOARDING_DEMO_KEY);
+    if (onboardingRaw) {
+      const parsed = JSON.parse(onboardingRaw) as unknown;
+      const list = Array.isArray(parsed)
+        ? parsed
+        : parsed && typeof parsed === "object" && Array.isArray((parsed as { clients?: unknown[] }).clients)
+          ? (parsed as { clients: unknown[] }).clients
+          : [];
+      clients = list.map(mapDemoClient).filter((c): c is LandingDemoClient => c !== null).slice(0, 3);
+    }
   } catch {
-    return { clients: [] };
+    // Ignore parse errors.
   }
+
+  try {
+    const legacyRaw = window.localStorage.getItem(DEMO_KEY);
+    if (legacyRaw) {
+      const parsed = JSON.parse(legacyRaw) as Partial<LandingDemoState>;
+      if (clients.length === 0 && Array.isArray(parsed.clients)) {
+        clients = parsed.clients.map(mapDemoClient).filter((c): c is LandingDemoClient => c !== null).slice(0, 3);
+      }
+      if (parsed.preset && parsed.preset in ONBOARDING_PRESET_MAP) {
+        preset = ONBOARDING_PRESET_MAP[parsed.preset];
+      }
+    }
+  } catch {
+    // Ignore parse errors.
+  }
+
+  if (!preset) {
+    try {
+      const presetRaw = window.localStorage.getItem(ONBOARDING_PRESET_KEY);
+      if (presetRaw && presetRaw in ONBOARDING_PRESET_MAP) {
+        preset = ONBOARDING_PRESET_MAP[presetRaw];
+      }
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+
+  return {
+    clients,
+    ...(preset ? { preset } : {}),
+  };
 }
 
 export function saveLandingDemo(state: LandingDemoState): void {
@@ -326,6 +386,7 @@ export function clearLandingDemo(): void {
   if (typeof window === "undefined") return;
   try {
     window.localStorage.removeItem(DEMO_KEY);
+    window.localStorage.removeItem(ONBOARDING_DEMO_KEY);
   } catch {
     // Ignore.
   }

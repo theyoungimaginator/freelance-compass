@@ -15,8 +15,8 @@ By default (`VITE_SUPABASE_EXTENDED_SCHEMA` unset or `false`):
    - `tasks.depends_on_task_id`
    - `score_settings.w_headache`, `w_speed`, `w_referrals` (plus selected preset)
    - Project expenses (`projectExpenses`), invoice minor-unit/discount/late-fee/void-reissue metadata (`invoiceMeta`, `itemUnitPriceCents`, `paymentCents`)
-   - Deposit advisor rules, reminder ladder offsets, lead stage probabilities, review snoozes & reminder preferences
-   - Fee leak routes & per-payment fee details, price-rise scenarios, and case study share/approval snapshots
+   - Vacation reminder pause toggle (`pauseRemindersDuringLeave`), `priceRiseScenarios`, `depositRules` defaults, `paymentFeeDetails`, `caseStudyMeta`, and `lastCsvBatch`
+   - Separate feature-specific `localStorage` keys: reminder ladder templates (`clientrank:reminder-ladder:<workspaceId>`), deposit advisor rules (`clientrank.advisors.deposit_settings.v1`), fee leak comparison routes (`clientrank.tools.feeRoutes.<workspaceId>`), forecast stage probabilities & outreach drafts (`clientrank:forecast-stages:<workspaceId>`, `clientrank:outreach-drafts:<workspaceId>`), and Friday review reminder preferences (`clientrank:friday-review-reminder`)
 3. **User-private Burnout Meter** (`clientrank.private.burnout.v1.<userId>`) and **public Case Study snapshots** (`clientrank.public_case_studies.v1.<shareToken>`) are intentionally kept in isolated storage keys (`burnout` is never synced to shared workspace tables so agency admins cannot read an individual member's private burnout logs).
 
 ---

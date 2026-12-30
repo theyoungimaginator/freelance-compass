@@ -1,6 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { addDays } from "date-fns";
 import { Plus } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { NothingYet, Page, Panel, TierBadge, Trend, WorkspaceGate } from "@/components/bits";
 import { CsvImportDialog, UndoLastImportButton } from "@/components/csv-import-dialog";
@@ -19,6 +20,7 @@ import {
   type DepositSettings,
 } from "@/lib/advisors";
 import { isoDate, money } from "@/lib/format";
+import { useLocalExt } from "@/lib/local-ext";
 import { weightsFrom } from "@/lib/metrics";
 import { buildCarryOverPayloads, clearDemoClients, loadDemoClients, type DemoClientEntry } from "@/lib/onboarding";
 import type { Weights } from "@/lib/score";
@@ -33,12 +35,16 @@ export const Route = createFileRoute("/app/clients/")({
 
 function Clients({ data }: { data: WorkspaceData }) {
   const db = useDb();
-  const [weights, setWeights] = useState<Weights>(() => weightsFrom(data.score_settings[0]));
+  const ext = useLocalExt(data.workspace.id);
+  const storeWeights = useMemo(() => weightsFrom(data.score_settings[0], ext), [data.score_settings, ext]);
+  const [draftWeights, setDraftWeights] = useState<Weights | null>(null);
+  const weights = draftWeights ?? storeWeights;
   const [importRefresh, setImportRefresh] = useState(0);
   const [demoClients, setDemoClients] = useState<DemoClientEntry[]>([]);
   const [depositSettings, setDepositSettings] = useState<DepositSettings>(DEFAULT_DEPOSIT_SETTINGS);
   const { ranked } = useInsights(data, weights);
   const target = data.workspace.target_hourly_rate;
+  const currency = (data.workspace.currency || "USD").toUpperCase();
 
   useEffect(() => {
     setDemoClients(loadDemoClients());
@@ -46,7 +52,7 @@ function Clients({ data }: { data: WorkspaceData }) {
   }, []);
 
   const save = (w: Weights) => {
-    setWeights(w);
+    setDraftWeights(null);
     db.saveSettings("score_settings", {
       w_profit: w.profit,
       w_payment: w.payment,
@@ -62,10 +68,77 @@ function Clients({ data }: { data: WorkspaceData }) {
 
   const carryOver = () => {
     const plan = buildCarryOverPayloads(demoClients, data.clients);
+    const now = new Date();
+    const todayIso = isoDate(now);
+    const nowIso = now.toISOString();
+    const endedIso = new Date(now.getTime() + 600 * 60000).toISOString();
+    const usedNumbers = new Set(data.invoices.map((i) => i.number.toUpperCase()));
+    let invSeq = 1001;
     for (const item of plan.toInsert) {
       const created = db.insert("clients", item.client);
       if (item.initialHeadache) {
         db.insert("interactions", { ...item.initialHeadache, client_id: created.id });
+      }
+      if (item.starterHourlyRate && item.starterHourlyRate > 0) {
+        const rate = Math.round(item.starterHourlyRate * 100) / 100;
+        const daysLate = Math.max(0, Math.round(item.starterDaysLate ?? 0));
+        const dueDate = isoDate(addDays(now, -daysLate));
+        const issueDate = isoDate(addDays(now, -daysLate - 14));
+        const proj = db.insert("projects", {
+          client_id: created.id,
+          name: `${created.name.slice(0, 120)} starter project`,
+          status: "active",
+          billing_type: "hourly",
+          budget: null,
+          hourly_rate: rate,
+          included_revisions: 2,
+          used_revisions: 0,
+          start_date: issueDate,
+          deadline: null,
+        });
+        db.insert("time_entries", {
+          project_id: proj.id,
+          task_id: null,
+          user_id: null,
+          started_at: nowIso,
+          ended_at: endedIso,
+          minutes: 600,
+          note: "Quick-start baseline",
+          billable: true,
+        });
+        let invNumber = `INV-${invSeq++}`;
+        while (usedNumbers.has(invNumber.toUpperCase())) {
+          invNumber = `INV-${invSeq++}`;
+        }
+        usedNumbers.add(invNumber.toUpperCase());
+        const inv = db.insert("invoices", {
+          client_id: created.id,
+          project_id: proj.id,
+          number: invNumber,
+          status: "paid",
+          issue_date: issueDate,
+          due_date: dueDate,
+          paid_at: todayIso,
+          notes: "Carried over from quick-start score preview",
+          tax_rate: 0,
+          public_token: crypto.randomUUID(),
+        });
+        db.insert("invoice_items", {
+          invoice_id: inv.id,
+          description: "Quick-start baseline",
+          quantity: 10,
+          unit_price: rate,
+          position: 0,
+        });
+        const starterAmount = Math.round(rate * 10 * 100) / 100;
+        if (starterAmount > 0) {
+          db.insert("payments", {
+            invoice_id: inv.id,
+            amount: starterAmount,
+            paid_at: todayIso,
+            method: "Quick-start carry-over",
+          });
+        }
       }
     }
     clearDemoClients();
@@ -127,7 +200,7 @@ function Clients({ data }: { data: WorkspaceData }) {
           <>
             <Panel title="What matters to you">
               <div className="p-3">
-                <WeightSliders weights={weights} onChange={setWeights} onCommit={save} />
+                <WeightSliders weights={weights} onChange={setDraftWeights} onCommit={save} />
               </div>
             </Panel>
             <Panel>
@@ -139,7 +212,7 @@ function Clients({ data }: { data: WorkspaceData }) {
                       <th scope="col" className="px-3 py-2 font-medium">Client</th>
                       <th scope="col" className="px-3 py-2 text-right font-medium">Score</th>
                       <th scope="col" className="px-3 py-2 font-medium">Tier</th>
-                      <th scope="col" className="px-3 py-2 text-right font-medium" title={`Billed ÷ hours tracked. Target ${money(target)}/h`}>
+                      <th scope="col" className="px-3 py-2 text-right font-medium" title={`Billed ÷ hours tracked. Target ${money(target, currency)}/h`}>
                         Real rate
                       </th>
                       <th scope="col" className="px-3 py-2 text-right font-medium">Owed</th>
@@ -175,10 +248,10 @@ function Clients({ data }: { data: WorkspaceData }) {
                             <TierBadge tier={v.tier} />
                           </td>
                           <td className={cn("num px-3 py-2 text-right", v.realRate !== null && v.realRate < target && "text-destructive")}>
-                            {v.realRate === null ? <span className="text-muted-foreground">—</span> : `${money(v.realRate)}/h`}
+                            {v.realRate === null ? <span className="text-muted-foreground">—</span> : `${money(v.realRate, currency)}/h`}
                           </td>
                           <td className={cn("num px-3 py-2 text-right", v.overdue > 0 && "text-destructive")}>
-                            {v.owed > 0 ? money(v.owed) : <span className="text-muted-foreground">—</span>}
+                            {v.owed > 0 ? money(v.owed, currency) : <span className="text-muted-foreground">—</span>}
                             {v.overdue > 0 ? <span className="ml-1 font-sans text-xs">overdue</span> : null}
                           </td>
                           <td className="num px-3 py-2 text-right text-xs text-muted-foreground" title={`Suggested deposit: ${deposit.reason}`}>
@@ -198,7 +271,7 @@ function Clients({ data }: { data: WorkspaceData }) {
               </div>
             </Panel>
             <p className="text-xs text-muted-foreground">
-              Real rate is everything billed divided by every hour tracked, against your target of {money(target)}/h. Advisor hints are suggestions only (upfront deposit % and Headache Tax multiplier). Trend compares with four weeks ago.
+              Real rate is everything billed divided by every hour tracked, against your target of {money(target, currency)}/h. Advisor hints are suggestions only (upfront deposit % and Headache Tax multiplier). Trend compares with four weeks ago.
             </p>
           </>
         )}

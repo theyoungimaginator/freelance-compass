@@ -84,9 +84,20 @@ export interface RenderedReminder {
   body: string;
 }
 
-/** Auto-stop guard: reminders run ONLY while an invoice is sent and still has a positive balance due. */
-export function isReminderActive(status: Invoice["status"], dueMinor: number): boolean {
-  return status === "sent" && dueMinor > 0;
+/** Auto-stop guard: reminders run ONLY while an invoice is sent, has a positive balance due, and is not paused by leave. */
+export function isReminderActive(status: Invoice["status"], dueMinor: number, pausedByLeave = false): boolean {
+  return !pausedByLeave && status === "sent" && dueMinor > 0;
+}
+
+export function isOnLeaveOnDate(
+  leavePeriods: readonly ({ starts_on: string; ends_on: string } | Record<string, unknown>)[],
+  dayIso: string,
+): boolean {
+  return leavePeriods.some((lp) => {
+    const startsOn = typeof lp["starts_on"] === "string" ? lp["starts_on"] : "";
+    const endsOn = typeof lp["ends_on"] === "string" ? lp["ends_on"] : "";
+    return Boolean(startsOn && endsOn) && startsOn <= dayIso && dayIso <= endsOn;
+  });
 }
 
 function interpolate(template: string, ctx: ReminderRenderContext): string {
@@ -109,9 +120,11 @@ export function buildReminderSchedule(
   invoice: Pick<Invoice, "status" | "due_date" | "number">,
   ctx: Omit<ReminderRenderContext, "invoiceNumber" | "dueDate">,
   now: Date,
+  options: { pausedByLeave?: boolean } = {},
 ): { active: boolean; stoppedReason: string | null; items: RenderedReminder[]; next: RenderedReminder | null } {
   const todayIso = isoDate(now);
-  const active = isReminderActive(invoice.status, ctx.dueMinor);
+  const pausedByLeave = Boolean(options.pausedByLeave);
+  const active = isReminderActive(invoice.status, ctx.dueMinor, pausedByLeave);
   const stoppedReason =
     invoice.status === "paid" || (invoice.status === "sent" && ctx.dueMinor <= 0)
       ? "Stopped automatically because this invoice is paid."
@@ -119,7 +132,9 @@ export function buildReminderSchedule(
         ? "Stopped automatically because this invoice is void."
         : invoice.status === "draft"
           ? "Reminders start once this invoice is marked as sent."
-          : null;
+          : pausedByLeave
+            ? "Reminders paused during scheduled leave."
+            : null;
 
   const fullCtx: ReminderRenderContext = {
     ...ctx,

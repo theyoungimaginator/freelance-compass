@@ -209,10 +209,11 @@ export function CsvImportDialog({
         });
         createdIds.invoice_items.push(itemRow.id);
 
-        if (item.row.status === "paid" && item.row.paid_at) {
+        const paidAmount = Math.round(item.row.amount * (1 + item.row.tax_rate / 100) * 100) / 100;
+        if (item.row.status === "paid" && item.row.paid_at && item.row.amount > 0 && paidAmount > 0) {
           const pay = db.insert("payments", {
             invoice_id: inv.id,
-            amount: Math.round(item.row.amount * (1 + item.row.tax_rate / 100) * 100) / 100,
+            amount: paidAmount,
             paid_at: item.row.paid_at,
             method: "CSV import",
           });

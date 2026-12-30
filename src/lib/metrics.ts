@@ -283,6 +283,7 @@ export function computeInsights(data: WorkspaceData, now: Date, ext?: LocalExt):
     });
     const open = invoice.status === "sent";
     const dueCents = open ? calc.dueCents : 0;
+    const unpaidOpen = open && dueCents > 0;
     const days = differenceInCalendarDays(today, parseISO(invoice.due_date));
     return {
       invoice,
@@ -296,8 +297,8 @@ export function computeInsights(data: WorkspaceData, now: Date, ext?: LocalExt):
       currency,
       partlyPaid: open && calc.paidCents > 0 && dueCents > 0,
       viewed: Boolean(meta?.viewed_at),
-      overdueDays: open && days > 0 ? days : 0,
-      dueInDays: open && days <= 0 ? -days : null,
+      overdueDays: unpaidOpen && days > 0 ? days : 0,
+      dueInDays: unpaidOpen && days <= 0 ? -days : null,
     };
   });
   const invoicesByClient = groupBy(invoices, (v) => v.invoice.client_id);
@@ -360,7 +361,7 @@ export function computeInsights(data: WorkspaceData, now: Date, ext?: LocalExt):
     for (const v of cInvoices) {
       if (v.invoice.status === "paid" && v.invoice.paid_at) {
         lateness.push(Math.max(0, differenceInCalendarDays(parseISO(v.invoice.paid_at), parseISO(v.invoice.due_date))));
-      } else if (v.overdueDays > 0) {
+      } else if (v.invoice.status === "sent" && v.dueCents > 0 && v.overdueDays > 0) {
         lateness.push(v.overdueDays);
       }
     }

@@ -11,7 +11,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { useInsights } from "@/hooks/use-insights";
 import { clientAction, invoiceAction, weakestFactor } from "@/lib/advice";
-import { day, plural } from "@/lib/format";
+import { day, isoDate, plural } from "@/lib/format";
+import { useLocalExt } from "@/lib/local-ext";
 import type { InvoiceView } from "@/lib/metrics";
 import { formatMajor, formatMinor } from "@/lib/money";
 import {
@@ -203,6 +204,17 @@ function ReminderPreviewDialog({
   onClose: () => void;
 }) {
   const db = useDb();
+  const ext = useLocalExt(data.workspace.id);
+
+  const pausedByLeave = useMemo(() => {
+    if (!ext.pauseRemindersDuringLeave) return false;
+    const todayIso = isoDate(now);
+    return data.leave_periods.some((lp) => {
+      const start = typeof lp["starts_on"] === "string" ? lp["starts_on"].slice(0, 10) : "";
+      const end = typeof lp["ends_on"] === "string" ? lp["ends_on"].slice(0, 10) : start;
+      return Boolean(start && end && start <= todayIso && todayIso <= end);
+    });
+  }, [ext.pauseRemindersDuringLeave, data.leave_periods, now]);
 
   const schedule = useMemo(() => {
     if (!view) return null;
@@ -217,8 +229,9 @@ function ReminderPreviewDialog({
         paymentLink: data.workspace.payment_link,
       },
       now,
+      { pausedByLeave },
     );
-  }, [ladder, view, data.workspace.name, data.workspace.payment_link, now]);
+  }, [ladder, view, data.workspace.name, data.workspace.payment_link, now, pausedByLeave]);
 
   const [stepId, setStepId] = useState<string>("");
   const [subject, setSubject] = useState("");
@@ -281,6 +294,11 @@ function ReminderPreviewDialog({
 
         {view && schedule ? (
           <div className="space-y-3">
+            {!schedule.active && schedule.stoppedReason ? (
+              <p role="status" className="rounded border bg-secondary/40 px-2.5 py-1.5 text-xs text-muted-foreground">
+                {schedule.stoppedReason}
+              </p>
+            ) : null}
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
               <span>
                 {view.client?.name ?? "Client"} · {formatMinor(view.dueCents, view.currency)} due

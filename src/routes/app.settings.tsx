@@ -49,7 +49,9 @@ function downloadBlob(filename: string, content: string, mime: string) {
 
 function csvCell(value: unknown): string {
   const s = value === null || value === undefined ? "" : String(value);
-  return `"${s.replace(/"/g, '""')}"`;
+  const isPlainNumber = typeof value === "number" && Number.isFinite(value);
+  const safe = !isPlainNumber && /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  return `"${safe.replace(/"/g, '""')}"`;
 }
 
 function toCsv(rows: Record<string, unknown>[]): string {

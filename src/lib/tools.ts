@@ -1628,7 +1628,7 @@ export function buildWeeklyWorkloadFromData(
 
   const myUserId = data.member.user_id;
   for (const te of data.time_entries) {
-    if (myUserId && te.user_id && te.user_id !== myUserId) continue;
+    if (te.user_id !== null && te.user_id !== myUserId) continue;
     const d = parseISO(te.started_at);
     const key = isoDate(startOfWeek(d, { weekStartsOn: 1 }));
     const b = buckets.get(key);
@@ -1697,10 +1697,12 @@ export interface CaseStudyDraft {
 }
 
 const CURRENCY_PATTERN =
-  /(?:[$€£₹]\s?\d[\d,]*(?:\.\d{1,2})?|\b(?:USD|EUR|GBP|INR|CAD|AUD)\s?\d[\d,]*(?:\.\d{1,2})?)/gi;
-const HOURLY_RATE_PATTERN = /(?:[$€£₹]\s*)?\b\d[\d,]*(?:\.\d{1,2})?\s*(?:\/\s*(?:hr|hour)|per\s+hour)\b/gi;
+  /(?:[$€£₹¥]\s?\d[\d,]*(?:\.\d{1,3})?|\b(?:USD|EUR|GBP|INR|CAD|AUD|SGD|JPY|KWD)\s?\d[\d,]*(?:\.\d{1,3})?|\b\d[\d,]*(?:\.\d{1,3})?\s?(?:USD|EUR|GBP|INR|CAD|AUD|SGD|JPY|KWD)\b)/gi;
+const HOURLY_RATE_PATTERN = /(?:[$€£₹¥]\s*)?\b\d[\d,]*(?:\.\d{1,3})?\s*(?:\/\s*(?:hr|hour)|per\s+hour)\b/gi;
 const MARGIN_PATTERN = /\b(?:margin\s*[:=]?\s*\d+(?:\.\d+)?%|\d+(?:\.\d+)?%\s*margin)\b/gi;
 const INTERNAL_LINE_PATTERN = /^(?:internal|private|note|headache|margin|rate)\s*:.*$/gim;
+const INTERNAL_CLAUSE_PATTERN = /\b(?:internal|private)(?:\s+notes?)?\s*:[^.\n]*\.?/gi;
+const SENSITIVE_LINE_PATTERN = /^.*\b(?:margin|headache\s+logs?|discounted)\b.*$/gim;
 
 export function stripPrivateText(text: string): { cleaned: string; redactedCount: number } {
   if (!text) return { cleaned: "", redactedCount: 0 };
@@ -1712,7 +1714,9 @@ export function stripPrivateText(text: string): { cleaned: string; redactedCount
       return replacement;
     });
 
-  let cleaned = replace(text, INTERNAL_LINE_PATTERN, "");
+  let cleaned = replace(text, INTERNAL_CLAUSE_PATTERN, "");
+  cleaned = replace(cleaned, INTERNAL_LINE_PATTERN, "");
+  cleaned = replace(cleaned, SENSITIVE_LINE_PATTERN, "");
   cleaned = replace(cleaned, HOURLY_RATE_PATTERN, "[rate removed]");
   cleaned = replace(cleaned, CURRENCY_PATTERN, "[figure removed]");
   cleaned = replace(cleaned, MARGIN_PATTERN, "[margin removed]");

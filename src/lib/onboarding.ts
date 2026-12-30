@@ -355,6 +355,8 @@ export function scoreDemoClients(
 export interface CarryOverClientPayload {
   client: Omit<Client, "id" | "workspace_id">;
   initialHeadache: Omit<Interaction, "id" | "workspace_id" | "client_id"> | null;
+  starterHourlyRate?: number | null;
+  starterDaysLate?: number | null;
 }
 
 export interface CarryOverPlan {
@@ -415,6 +417,8 @@ export function buildCarryOverPayloads(
               note: "Logged during quick-start onboarding",
             }
           : null,
+      ...(dc.hourlyRate !== null && dc.hourlyRate !== undefined ? { starterHourlyRate: dc.hourlyRate } : {}),
+      ...(dc.avgDaysLate !== null && dc.avgDaysLate !== undefined ? { starterDaysLate: dc.avgDaysLate } : {}),
     });
   }
 

@@ -265,12 +265,19 @@ function failed(qc: QueryClient, message: string) {
 
 type NewRow<T extends ListTable> = Omit<RowOf<T>, "id" | "workspace_id">;
 
+const writeChains = new WeakMap<QueryClient, Promise<unknown>>();
+
 /** Writes update the screen first, then Supabase. In sample mode they stay in memory. */
 export function useDb() {
   const qc = useQueryClient();
   return useMemo(() => {
     const current = () => qc.getQueryData<WorkspaceData>(KEY);
     const live = () => (current()?.mode === "live" ? getSupabase() : null);
+    const enqueue = (op: () => PromiseLike<unknown>) => {
+      const prev = writeChains.get(qc) ?? Promise.resolve();
+      const next = prev.then(op, op).catch(() => {});
+      writeChains.set(qc, next);
+    };
 
     return {
       insert<T extends ListTable>(table: T, row: NewRow<T>): RowOf<T> {
@@ -279,10 +286,15 @@ export function useDb() {
         patch(qc, (d) => ({ ...d, [table]: [...d[table], full] }));
         syncExtendedFields(wsId, table, full.id, full as unknown as Record<string, unknown>);
         const payload = filterDbPayload(table, full as unknown as Record<string, unknown>);
-        void live()
-          ?.from(table)
-          .insert(payload)
-          .then(({ error }) => error && failed(qc, error.message));
+        const sb = live();
+        if (sb) {
+          enqueue(() =>
+            sb
+              .from(table)
+              .insert(payload)
+              .then(({ error }) => error && failed(qc, error.message)),
+          );
+        }
         return full;
       },
       update<T extends ListTable>(table: T, id: string, changes: Partial<NewRow<T>>) {
@@ -291,19 +303,29 @@ export function useDb() {
         syncExtendedFields(wsId, table, id, changes as unknown as Record<string, unknown>);
         const payload = filterDbPayload(table, changes as unknown as Record<string, unknown>);
         if (Object.keys(payload).length === 0) return;
-        void live()
-          ?.from(table)
-          .update(payload)
-          .eq("id", id)
-          .then(({ error }) => error && failed(qc, error.message));
+        const sb = live();
+        if (sb) {
+          enqueue(() =>
+            sb
+              .from(table)
+              .update(payload)
+              .eq("id", id)
+              .then(({ error }) => error && failed(qc, error.message)),
+          );
+        }
       },
       remove(table: ListTable, id: string) {
         patch(qc, (d) => ({ ...d, [table]: d[table].filter((r) => r.id !== id) }));
-        void live()
-          ?.from(table)
-          .delete()
-          .eq("id", id)
-          .then(({ error }) => error && failed(qc, error.message));
+        const sb = live();
+        if (sb) {
+          enqueue(() =>
+            sb
+              .from(table)
+              .delete()
+              .eq("id", id)
+              .then(({ error }) => error && failed(qc, error.message)),
+          );
+        }
       },
       upsertReviewItem(row: NewRow<"review_items">): ReviewItem {
         const cur = current();
@@ -321,10 +343,15 @@ export function useDb() {
             : [...d.review_items, full],
         }));
         const payload = filterDbPayload("review_items", full as unknown as Record<string, unknown>);
-        void live()
-          ?.from("review_items")
-          .upsert(payload, { onConflict: "workspace_id,week_start,kind,ref_id" })
-          .then(({ error }) => error && failed(qc, error.message));
+        const sb = live();
+        if (sb) {
+          enqueue(() =>
+            sb
+              .from("review_items")
+              .upsert(payload, { onConflict: "workspace_id,week_start,kind,ref_id" })
+              .then(({ error }) => error && failed(qc, error.message)),
+          );
+        }
         return full;
       },
       /** For the one-row-per-workspace settings tables. */
@@ -336,20 +363,30 @@ export function useDb() {
       updateWorkspace(changes: Partial<Pick<Workspace, "name" | "currency" | "target_hourly_rate" | "payment_link">>) {
         patch(qc, (d) => ({ ...d, workspace: { ...d.workspace, ...changes } }));
         const ws = current()?.workspace.id;
-        void live()
-          ?.from("workspaces")
-          .update(changes)
-          .eq("id", ws ?? "")
-          .then(({ error }) => error && failed(qc, error.message));
+        const sb = live();
+        if (sb) {
+          enqueue(() =>
+            sb
+              .from("workspaces")
+              .update(changes)
+              .eq("id", ws ?? "")
+              .then(({ error }) => error && failed(qc, error.message)),
+          );
+        }
       },
       updateMember(changes: Partial<Pick<Member, "display_name">>) {
         const me = current()?.member.id;
         patch(qc, (d) => ({ ...d, member: { ...d.member, ...changes } }));
-        void live()
-          ?.from("members")
-          .update(changes)
-          .eq("id", me ?? "")
-          .then(({ error }) => error && failed(qc, error.message));
+        const sb = live();
+        if (sb) {
+          enqueue(() =>
+            sb
+              .from("members")
+              .update(changes)
+              .eq("id", me ?? "")
+              .then(({ error }) => error && failed(qc, error.message)),
+          );
+        }
       },
       /** Copies the sample workspace into the signed-in user's own workspace. */
       async seedSample() {
